@@ -25,6 +25,7 @@ import { adminStructureRouter, impersonationRouter, propertyInfoGuardRouter, pro
 import { staffAdminRouter } from './modules/staff/staff.routes';
 import { superSocietyMgmtRouter } from './modules/society/society.super-mgmt.routes';
 import { societyDirectoryRouter } from './modules/society/society.directory';
+import { societyOfficeRouter } from './modules/society/society.office';
 import { adminSupportRouter, announcementReadRouter, superDashboardRouter, superPlatformRouter, superSecurityRouter, superSupportRouter } from './modules/super-admin/super-admin.routes';
 import { callRouter } from './modules/calls/call.routes';
 import { helpdeskAdminRouter, helpdeskGuardRouter, helpdeskResidentRouter } from './modules/helpdesk/helpdesk.routes';
@@ -75,6 +76,7 @@ export const allRouters: ModuleRouter[] = [
   guardRouter,
   residentSelfRouter,
   societyDirectoryRouter,
+  societyOfficeRouter,
   tenantRouter,
   familyRouter,
   moveSelfRouter,
