@@ -52,6 +52,15 @@ const schema = z
     APNS_BUNDLE_ID: z.string().default('com.habitoliving.habito'),
     APNS_USE_SANDBOX: bool.default(true),
     PUSH_STRICT: bool.default(false),
+    // Public origin of this API. The resident app's native Approve / Reject buttons
+    // call `${PUBLIC_BASE_URL}/api/v1/gate-actions/...` straight from the lock screen.
+    PUBLIC_BASE_URL: z
+      .string()
+      .url()
+      .default('https://habitolivingbackend-ayetfeh5gth9aaap.centralindia-01.azurewebsites.net')
+      .transform((v) => v.replace(/\/+$/, '')),
+    // How long a signed Approve / Reject link inside an approval push stays valid.
+    GATE_ACTION_TTL_MINUTES: z.coerce.number().int().min(2).max(240).default(30),
   })
   .superRefine((v, ctx) => {
     const addIssue = (path: string, message: string) =>

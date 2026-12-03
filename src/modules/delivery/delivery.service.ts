@@ -6,6 +6,7 @@ import { notifyFlat } from '../notifications/notify.service';
 import { Flat, Society } from '../society/society.model';
 import { realtime } from '../../realtime/socket';
 import { Delivery } from './delivery.model';
+import { requestGateApproval, resolveGateApproval } from '../gate-approvals/gate-approval.push';
 
 type Guardish = { societyId: string; userId: string; gateId?: string };
 const hash = (otp: string, id: string) => sha256(`${otp}:${id}`);
@@ -24,7 +25,11 @@ export const deliveryService = {
     const pref = flat.deliveryPreference ?? {};
     const auto = pref.autoApprove === true || policy.deliveryApprovalRequired === false;
     const d: any = await Delivery.create({ ...input, societyId: a.societyId, gateId: a.gateId, flatLabel: flat.label, status: auto ? DeliveryStatus.APPROVED : DeliveryStatus.PENDING_APPROVAL, leaveAtGate: pref.leaveAtGate === true, handledBy: a.userId, createdBy: a.userId });
-    await notifyFlat(a.societyId, input.flatId, { type: NotificationType.DELIVERY, title: `${input.company} delivery at the gate`, body: `${input.agentName} is here with a ${input.deliveryType.toLowerCase()} delivery.${auto ? ' Auto-approved per your preference.' : ' Approve, reject or choose leave-at-gate.'}`, data: { deliveryId: String(d._id), requiresApproval: !auto }, event: 'delivery:arrived' }, 'canApproveVisitors');
+    if (auto) {
+      await notifyFlat(a.societyId, input.flatId, { type: NotificationType.DELIVERY, title: `${input.company} delivery at the gate`, body: `${input.agentName} is here with a ${String(input.deliveryType ?? 'parcel').toLowerCase()} delivery. Auto-approved per your preference.`, data: { deliveryId: String(d._id), requiresApproval: false, route: 'deliveries' }, event: 'delivery:arrived' }, 'canApproveVisitors');
+    } else {
+      await requestGateApproval({ societyId: a.societyId, flatId: input.flatId, type: 'DELIVERY', entity: d, title: `${input.company} delivery at the gate`, body: `${input.agentName} is here with a ${String(input.deliveryType ?? 'parcel').toLowerCase()} delivery. Approve, reject or leave it at the gate.` });
+    }
     return d;
   },
   async list(societyId: string, query: any, scope: Record<string, unknown> = {}) {
@@ -44,6 +49,7 @@ export const deliveryService = {
     const payload = { deliveryId: id, decision: body.decision, company: r.company, flatLabel: r.flatLabel };
     if (r.gateId) realtime.toGate(String(r.gateId), 'delivery:decision', payload);
     realtime.toGuards(a.societyId, 'delivery:decision', payload);
+    await resolveGateApproval(a.societyId, String(r.flatId), 'DELIVERY', id, body.decision);
     return r;
   },
   async entry(a: Guardish, id: string) {
@@ -72,7 +78,7 @@ export const deliveryService = {
   },
   async resend(a: { societyId: string }, id: string) {
     const d = await load(a.societyId, id, { status: DeliveryStatus.PENDING_APPROVAL });
-    await notifyFlat(a.societyId, String(d.flatId), { type: NotificationType.DELIVERY, title: `${d.company} delivery waiting`, body: `${d.agentName} is waiting at the gate.`, data: { deliveryId: String(d._id), requiresApproval: true }, event: 'delivery:arrived' }, 'canApproveVisitors');
+    await requestGateApproval({ societyId: a.societyId, flatId: String(d.flatId), type: 'DELIVERY', entity: d, title: `${d.company} delivery waiting`, body: `${d.agentName} is still waiting at the gate.` });
     return d;
   },
   async setPreference(societyId: string, flatId: string, body: { leaveAtGate?: boolean; autoApprove?: boolean }) {

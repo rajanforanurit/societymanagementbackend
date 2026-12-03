@@ -4,11 +4,12 @@ import { addMinutes, minutesOf, weekdayOf, ymd } from '../../common/utils/dates'
 import { hmac, randomDigits, safeEqual } from '../../common/utils/crypto';
 import { applyListFilters, paginate } from '../../common/utils/pagination';
 import { writeAudit } from '../audit/audit.service';
-import { notifyAdmins, notifyFlat, notifyUsers, residentUserIdsOfFlat } from '../notifications/notify.service';
+import { notifyAdmins, notifyFlat, notifyUsers } from '../notifications/notify.service';
 import { Guard } from '../guard/guard.model';
 import { Flat, Society } from '../society/society.model';
 import { purgeFile } from '../files/files.service';
 import { realtime } from '../../realtime/socket';
+import { requestGateApproval, resolveGateApproval } from '../gate-approvals/gate-approval.push';
 import { Visitor, VisitorInvitation } from './visitor.model';
 import { GATE_PASS_DAYS } from './visitor.schema';
 
@@ -18,28 +19,14 @@ const LIVE_STATUSES = [VisitorStatus.PENDING_APPROVAL, VisitorStatus.APPROVED, V
 const qrFor = (invId: string) => `${invId}.${hmac(`inv:${invId}`).slice(0, 24)}`;
 const policyOf = async (societyId: string) => ((await Society.findById(societyId).select('settings.visitorPolicy')) as any)?.settings?.visitorPolicy ?? {};
 
-const DATA_ONLY = process.env.VISITOR_PUSH_DATA_ONLY === 'true';
-
 const guardUserIds = async (societyId: string): Promise<string[]> =>
   ((await Guard.find({ societyId, status: 'ACTIVE' }).select('userId')) as any[]).map((g) => String(g.userId));
 
-const approvalData = (v: any, requiresApproval: boolean) => ({
-  kind: 'VISITOR_APPROVAL',
-  visitorId: String(v._id),
-  requiresApproval,
-  name: v.name,
-  visitorType: v.visitorType,
-  company: v.company ?? '',
-  purpose: v.purpose ?? '',
-  flatLabel: v.flatLabel,
-  photoFileId: v.photoFileId ? String(v.photoFileId) : undefined,
-  requestedAt: (v.requestedAt ?? new Date()).toISOString?.() ?? String(v.requestedAt),
-});
+const visitorKind = (t?: string) => (t ?? 'guest').toLowerCase().replace(/_/g, ' ');
 
-const dismissApproval = async (societyId: string, v: any, decision: string) => {
-  const userIds = await residentUserIdsOfFlat(societyId, String(v.flatId));
-  await notifyUsers({ societyId, userIds, type: NotificationType.VISITOR, title: 'Visitor resolved', body: decision, data: { kind: 'VISITOR_RESOLVED', visitorId: String(v._id), decision }, skipInbox: true, push: { silent: true } });
-};
+/** Closes the approval card on every phone of the flat. */
+const dismissApproval = (societyId: string, v: any, decision: string) =>
+  resolveGateApproval(societyId, String(v.flatId), 'VISITOR', String(v._id), decision);
 
 const tellGuards = async (societyId: string, v: any, title: string, body: string, event: string, extra: Record<string, unknown> = {}) => {
   const userIds = await guardUserIds(societyId);
@@ -81,19 +68,29 @@ export const visitorService = {
       decidedAt: needs ? undefined : new Date(),
       createdBy: a.userId,
     });
-    await notifyFlat(
-      a.societyId,
-      input.flatId,
-      {
-        type: NotificationType.VISITOR,
-        title: needs ? 'Visitor at the gate' : 'Visitor entering',
-        body: `${input.name} (${input.visitorType.toLowerCase().replace('_', ' ')}) ${needs ? 'is waiting for your approval' : 'was allowed by society policy'}.`,
-        data: approvalData(doc, needs),
-        event: 'visitor:arrived',
-        push: needs ? { urgent: true, dataOnly: DATA_ONLY } : undefined,
-      },
-      'canApproveVisitors',
-    );
+    if (needs) {
+      await requestGateApproval({
+        societyId: a.societyId,
+        flatId: input.flatId,
+        type: 'VISITOR',
+        entity: doc,
+        title: 'Visitor at the gate',
+        body: `${input.name} (${visitorKind(input.visitorType)}) is waiting for your approval.`,
+      });
+    } else {
+      await notifyFlat(
+        a.societyId,
+        input.flatId,
+        {
+          type: NotificationType.VISITOR,
+          title: 'Visitor entering',
+          body: `${input.name} (${visitorKind(input.visitorType)}) was allowed by society policy.`,
+          data: { visitorId: String(doc._id), requiresApproval: false, route: 'visitors' },
+          event: 'visitor:arrived',
+        },
+        'canApproveVisitors',
+      );
+    }
     return doc;
   },
 
@@ -175,7 +172,7 @@ export const visitorService = {
 
   async resend(a: { societyId: string }, id: string) {
     const v = await visitorService.getFor(a.societyId, id, { status: VisitorStatus.PENDING_APPROVAL });
-    await notifyFlat(a.societyId, String(v.flatId), { type: NotificationType.VISITOR, title: 'Visitor still waiting', body: `${v.name} is waiting at the gate.`, data: approvalData(v, true), event: 'visitor:arrived', push: { urgent: true, dataOnly: DATA_ONLY } }, 'canApproveVisitors');
+    await requestGateApproval({ societyId: a.societyId, flatId: String(v.flatId), type: 'VISITOR', entity: v, title: 'Visitor still waiting', body: `${v.name} is waiting at the gate for your approval.` });
     return v;
   },
 
@@ -343,7 +340,8 @@ export const visitorService = {
             await notifyAdmins(String(s._id), 'visitor:read', { type: NotificationType.VISITOR, title: 'Visitor approval timed out', body: `${v.name} has been waiting for ${v.flatLabel}.`, data: { visitorId: String(v._id) }, event: 'visitor:timeout' });
           }
         } else {
-          await Visitor.updateOne({ _id: v._id, societyId: s._id, status: VisitorStatus.PENDING_APPROVAL }, { $set: { status: VisitorStatus.DENIED, rejectReason: 'Approval timed out', decidedAt: new Date() } });
+          const r = await Visitor.updateOne({ _id: v._id, societyId: s._id, status: VisitorStatus.PENDING_APPROVAL }, { $set: { status: VisitorStatus.DENIED, rejectReason: 'Approval timed out', decidedAt: new Date() } });
+          if (r.modifiedCount === 1) await dismissApproval(String(s._id), v, 'TIMED_OUT');
         }
       }
       const overstayCut = new Date(Date.now() - (p.overstayMinutes ?? 240) * 60000);

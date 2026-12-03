@@ -11,6 +11,7 @@ import { documentAdminRouter, documentResidentRouter } from './modules/documents
 import { domesticAdminRouter, domesticResidentRouter } from './modules/domestic-help/domestic.routes';
 import { emergencyAdminRouter, emergencyResidentRouter, personalContactRouter } from './modules/emergency/emergency.routes';
 import { filesRouter } from './modules/files/files.routes';
+import { gateActionRouter } from './modules/gate-approvals/gate-approval.routes';
 import { guardMgmtRouter } from './modules/guard/guard.mgmt.routes';
 import { guardRouter } from './modules/guard/guard.routes';
 import { marketplaceAdminRouter, marketplaceResidentRouter } from './modules/marketplace/marketplace.routes';
@@ -40,6 +41,7 @@ export const allRouters: ModuleRouter[] = [
   pushTokenRouter,
   announcementReadRouter,
   filesRouter,
+  gateActionRouter,
   paymentWebhookRouter,
   superDashboardRouter,
   superSocietyRouter,

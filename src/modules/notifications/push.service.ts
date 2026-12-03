@@ -15,6 +15,14 @@ export interface PushMessage {
   dataOnly?: boolean;
   silent?: boolean;
   ttlSeconds?: number;
+  /**
+   * Resident approval request (visitor / delivery at the gate).
+   * Android: always data-only, so the app's native GateMessagingService builds the
+   * floating card / lock-screen screen itself, even when the app is killed.
+   * iOS: a time-sensitive alert carrying a notification category whose
+   * Approve / Reject actions are handled in AppDelegate without opening the app.
+   */
+  approval?: { category: string; threadId?: string };
 }
 
 export interface PushResult {
@@ -104,7 +112,8 @@ interface SendOutcome {
 
 function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, string>) {
   const silent = !!msg.silent;
-  const dataOnly = silent || !!msg.dataOnly;
+  const approval = silent ? undefined : msg.approval;
+  const dataOnly = silent || !!msg.dataOnly || !!approval;
   const ttl = msg.ttlSeconds ?? (msg.urgent ? 60 : undefined);
   const channel = msg.channelId ?? (msg.urgent ? 'habito_visitor' : 'habito_general');
   const payloadData = dataOnly ? { ...data, title: msg.title, body: msg.body } : data;
@@ -123,7 +132,14 @@ function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, s
   if (ttl) apnsHeaders['apns-expiration'] = String(Math.floor(Date.now() / 1000) + ttl);
   const aps: Record<string, unknown> = silent
     ? { 'content-available': 1 }
-    : { sound: 'default', 'content-available': 1, ...(msg.urgent ? { 'interruption-level': 'time-sensitive' } : {}) };
+    : {
+        ...(approval
+          ? { alert: { title: msg.title, body: msg.body }, category: approval.category, 'thread-id': approval.threadId ?? 'gate-approval' }
+          : {}),
+        sound: 'default',
+        'content-available': 1,
+        ...(msg.urgent ? { 'interruption-level': 'time-sensitive' } : {}),
+      };
   return {
     token,
     ...(dataOnly ? {} : { notification: { title: msg.title, body: msg.body } }),
@@ -191,8 +207,11 @@ function sendApns(token: string, msg: PushMessage): Promise<SendOutcome> {
           sound: 'default',
           'content-available': 1,
           ...(msg.urgent ? { 'interruption-level': 'time-sensitive' } : {}),
+          ...(msg.approval ? { category: msg.approval.category, 'thread-id': msg.approval.threadId ?? 'gate-approval' } : {}),
         },
     data: msg.data ?? {},
+    // Flat copy of the data keys so AppDelegate reads them the same way for APNs and FCM.
+    ...(msg.approval ? Object.fromEntries(Object.entries(msg.data ?? {}).map(([k, v]) => [k, String(v)])) : {}),
   });
   const apnsTtl = msg.ttlSeconds ?? (msg.urgent ? 60 : undefined);
 
