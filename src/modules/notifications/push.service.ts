@@ -17,7 +17,7 @@ export interface PushMessage {
   ttlSeconds?: number;
   /**
    * Resident approval request (visitor / delivery at the gate).
-   * Android: always data-only, so the app's native GateMessagingService builds the
+   * Android: always data-only, so the app's native GatePushReceiver builds the
    * floating card / lock-screen screen itself, even when the app is killed.
    * iOS: a time-sensitive alert carrying a notification category whose
    * Approve / Reject actions are handled in AppDelegate without opening the app.
@@ -31,6 +31,8 @@ export interface PushResult {
   failed: number;
   purged: number;
   skipped: boolean;
+  /** Distinct provider errors (e.g. "FCM 404 UNREGISTERED"), for diagnostics. */
+  errors?: string[];
 }
 
 const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
@@ -310,13 +312,18 @@ export async function sendPushToUsers(
 
   let delivered = 0;
   let failed = 0;
+  const errors = new Set<string>();
   for (const r of results) {
     if (r.status !== 'fulfilled') {
       failed++;
+      errors.add(String((r.reason as Error)?.message ?? r.reason).slice(0, 200));
       continue;
     }
     if (r.value.ok) delivered++;
-    else failed++;
+    else {
+      failed++;
+      errors.add(`${r.value.provider ?? 'push'}${r.value.status ? ` ${r.value.status}` : ''}: ${r.value.error ?? 'failed'}`.slice(0, 200));
+    }
   }
 
   const deadTokens: string[] = [];
@@ -344,6 +351,7 @@ export async function sendPushToUsers(
     failed,
     purged: deadTokens.length,
     skipped: false,
+    ...(errors.size ? { errors: [...errors].slice(0, 5) } : {}),
   };
 }
 

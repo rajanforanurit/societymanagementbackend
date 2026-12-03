@@ -8,10 +8,11 @@ import { ok } from '../../common/responses/respond';
 import { objectId } from '../../common/validators/common';
 import { authLimiter } from '../../middleware/rateLimit.middleware';
 import { validate } from '../../middleware/validate.middleware';
+import { sendGateApprovalTest } from './gate-approval.push';
 import { gateActionService } from './gate-approval.service';
 
 const ref = {
-  type: z.enum(['VISITOR', 'DELIVERY']),
+  type: z.enum(['VISITOR', 'DELIVERY', 'TEST']),
   id: objectId,
   u: objectId,
   exp: z.coerce.number().int().positive(),
@@ -25,7 +26,7 @@ export const gateActionBody = z.object({
 });
 export const gateActionQuery = z.object(ref);
 export const gateActionResult = z.object({
-  type: z.enum(['VISITOR', 'DELIVERY']),
+  type: z.enum(['VISITOR', 'DELIVERY', 'TEST']),
   id: z.string(),
   decision: z.string(),
   status: z.string().optional(),
@@ -54,6 +55,28 @@ gateActionRouter.add({
   status: 200,
   errors: [400, 401, 403, 404, 409],
   handler: async (req: Request, res: Response) => ok(res, await gateActionService.respond(req.valid.body), 'Decision recorded'),
+});
+
+gateActionRouter.add({
+  method: 'post',
+  path: '/test',
+  limiter: authLimiter,
+  summary: 'Send a test approval alert to my own devices',
+  description:
+    'Sends a fake visitor approval push (approvalType TEST) to every device registered by the caller, and reports: ' +
+    'server push configuration, the caller\'s registered devices, and what FCM / APNs answered. ' +
+    'The push carries signed Approve / Reject links that only answer TEST_OK; no visitor or delivery is touched. ' +
+    'No socket copy is sent, so a card on the phone proves the push path itself works.',
+  response: z.object({
+    testId: z.string(),
+    sentAt: z.string(),
+    server: z.object({ fcmEnabled: z.boolean(), apnsEnabled: z.boolean(), iosVia: z.string(), strict: z.boolean(), fcmProjectId: z.string().nullable() }),
+    devices: z.array(z.object({ platform: z.string(), deviceName: z.string().nullable(), appVersion: z.string().nullable(), lastSeenAt: z.string().nullable(), tokenTail: z.string() })),
+    push: z.object({ attempted: z.number(), delivered: z.number(), failed: z.number(), purged: z.number(), skipped: z.boolean(), errors: z.array(z.string()).optional() }),
+  }),
+  status: 200,
+  errors: [401, 429],
+  handler: async (req: Request, res: Response) => ok(res, await sendGateApprovalTest(req.auth.userId), 'Test alert sent'),
 });
 
 gateActionRouter.router.get('/photo', validate({ query: gateActionQuery }), async (req: Request, res: Response, next) => {

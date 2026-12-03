@@ -11,10 +11,10 @@ import { File } from '../files/files.model';
 import { Resident } from '../resident/resident.model';
 import { visitorService } from '../visitors/visitor.service';
 import { Visitor } from '../visitors/visitor.model';
-import { GateApprovalType, signGateAction } from './gate-approval.push';
+import { GateActionType, signGateAction } from './gate-approval.push';
 
 export interface GateActionRef {
-  type: GateApprovalType;
+  type: GateActionType;
   id: string;
   u: string;
   exp: number;
@@ -43,6 +43,8 @@ export const gateActionService = {
   /** Approve / reject (/ leave-at-gate) from the native card or notification button. */
   async respond(body: GateActionRef & { decision: 'APPROVE' | 'REJECT' | 'LEAVE_AT_GATE'; reason?: string }) {
     verify(body);
+    // "Send test alert": the signature proves the round trip; nothing to update.
+    if (body.type === 'TEST') return { type: body.type, id: body.id, decision: body.decision, status: 'TEST_OK' };
     if (body.type === 'VISITOR' && body.decision === 'LEAVE_AT_GATE') {
       throw ApiError.badRequest('Leave at gate applies to deliveries only', 'INVALID_DECISION');
     }
@@ -79,6 +81,7 @@ export const gateActionService = {
   /** Visitor / delivery-agent photo for the native card, authorised by the same signed link. */
   async photo(ref: GateActionRef) {
     verify(ref);
+    if (ref.type === 'TEST') throw ApiError.notFound('No photo');
     const doc = await load(ref);
     if (!doc.photoFileId) throw ApiError.notFound('No photo');
     const file: any = await File.findOne({ _id: doc.photoFileId, societyId: doc.societyId }).select('+storageName');

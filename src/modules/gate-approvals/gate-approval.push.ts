@@ -1,10 +1,12 @@
+import { Types } from 'mongoose';
 import { NotificationType } from '../../common/constants/enums';
 import { hmac } from '../../common/utils/crypto';
 import { logger } from '../../common/utils/logger';
 import { env } from '../../config/env';
 import { realtime } from '../../realtime/socket';
 import { notifyUsers, residentUserIdsOfFlat } from '../notifications/notify.service';
-import { sendPushToUsers } from '../notifications/push.service';
+import { PushToken } from '../notifications/push-token.model';
+import { pushHealth, sendPushToUsers } from '../notifications/push.service';
 
 /**
  * Real-time resident approval requests for visitors and deliveries at the gate.
@@ -17,6 +19,8 @@ import { sendPushToUsers } from '../notifications/push.service';
  */
 
 export type GateApprovalType = 'VISITOR' | 'DELIVERY';
+/** TEST = "Send test alert" from the app's settings; never touches visitors / deliveries. */
+export type GateActionType = GateApprovalType | 'TEST';
 
 const CATEGORY: Record<GateApprovalType, string> = {
   VISITOR: 'GATE_APPROVAL_VISITOR',
@@ -33,7 +37,7 @@ export const GateEvents = {
 } as const;
 
 /** HMAC bound to type + entity + resident + expiry. Never stored, never reused for anything else. */
-export const signGateAction = (type: GateApprovalType, id: string, userId: string, exp: number) =>
+export const signGateAction = (type: GateActionType, id: string, userId: string, exp: number) =>
   hmac(`gate-action:v1:${type}:${id}:${userId}:${exp}`).slice(0, 48);
 
 const fmtType = (s?: string) => (s ? s.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '');
@@ -162,4 +166,56 @@ export async function resolveGateApproval(societyId: string, flatId: string, typ
   } catch (err) {
     logger.warn('gate_approval_resolve_failed', { error: (err as Error).message });
   }
+}
+
+/**
+ * "Send test alert": pushes a fake approval request to the caller's own devices
+ * (push only, no socket copy, so it proves the push path end to end) and reports
+ * every link of the chain the server can see.
+ */
+export async function sendGateApprovalTest(userId: string) {
+  const id = new Types.ObjectId().toString();
+  const exp = Date.now() + 5 * 60_000;
+  const card: Record<string, string> = {
+    approvalType: 'TEST',
+    entityId: id,
+    visitorId: id,
+    name: 'Test visitor',
+    subtitle: 'Test alert · nobody is at the gate',
+    purpose: 'Checking that approval alerts reach this phone',
+    mobile: '',
+    vehicleNumber: '',
+    flatLabel: '',
+    requestedAt: new Date().toISOString(),
+    hasPhoto: 'false',
+    decisions: 'APPROVE,REJECT',
+  };
+  const title = 'Test: visitor at the gate';
+  const body = 'Tap Approve or Reject to finish the test.';
+  const data = { ...signedPayload('VISITOR', card, userId, exp, title, body), approvalType: 'TEST', test: 'true' };
+  // signedPayload signed it as VISITOR; re-sign as TEST so it can never act on a real visitor.
+  data.sig = signGateAction('TEST', id, userId, exp);
+
+  const devices = (await PushToken.find({ userId }).select('platform deviceName appVersion lastSeenAt token').lean()) as any[];
+  const push = await sendPushToUsers([userId], {
+    title,
+    body,
+    data,
+    urgent: true,
+    ttlSeconds: 120,
+    approval: { category: CATEGORY.VISITOR, threadId: `gate-test-${id}` },
+  });
+  return {
+    testId: id,
+    sentAt: new Date().toISOString(),
+    server: pushHealth(),
+    devices: devices.map((d) => ({
+      platform: String(d.platform),
+      deviceName: d.deviceName ?? null,
+      appVersion: d.appVersion ?? null,
+      lastSeenAt: d.lastSeenAt ? new Date(d.lastSeenAt).toISOString() : null,
+      tokenTail: String(d.token ?? '').slice(-6),
+    })),
+    push,
+  };
 }
