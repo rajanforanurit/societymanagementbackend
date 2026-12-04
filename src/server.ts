@@ -6,6 +6,7 @@ import { createApp } from './app';
 import { startScheduler } from './jobs/scheduler';
 import { syncSystemRoles } from './modules/roles/roles.sync';
 import { callService } from './modules/calls/call.service';
+import { publicPushStatus } from './modules/notifications/push.service';
 import { initSocket } from './realtime/socket';
 
 async function main() {
@@ -21,6 +22,9 @@ async function main() {
 
   server.listen(env.PORT, () => {
     logger.info('server_started', { port: env.PORT, docs: `http://localhost:${env.PORT}/api-docs`, openapi: `http://localhost:${env.PORT}/api-docs.json` });
+    const push = publicPushStatus();
+    if (push.problem) logger.error('push_not_ready', { problem: push.problem });
+    else logger.info('push_ready', { fcm: push.fcmEnabled, apns: push.apnsEnabled });
   });
 
   const shutdown = async (signal: string) => {

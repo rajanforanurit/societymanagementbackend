@@ -5,6 +5,7 @@ import { env } from './config/env';
 import { mountDocs } from './config/swagger';
 import { errorHandler, notFoundHandler, requestContext } from './middleware/error.middleware';
 import { globalLimiter } from './middleware/rateLimit.middleware';
+import { publicPushStatus } from './modules/notifications/push.service';
 import { allRouters } from './routes';
 
 export function createApp(): Express {
@@ -17,7 +18,18 @@ export function createApp(): Express {
   app.use(express.json({ limit: '1mb' }));
   app.use(globalLimiter);
 
-  app.get('/health', (_req, res) => res.json({ success: true, data: { status: 'ok', time: new Date().toISOString() } }));
+  app.get('/health', (_req, res) =>
+    res.json({
+      success: true,
+      data: {
+        status: 'ok',
+        time: new Date().toISOString(),
+        // Open this URL in a browser to see whether phones can get alerts outside the app.
+        gateApprovals: 'v3',
+        push: publicPushStatus(),
+      },
+    }),
+  );
   allRouters.forEach((r) => app.use(r.prefix, r.router));
   mountDocs(app);
 

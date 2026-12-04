@@ -2,7 +2,7 @@ import { createPrivateKey, createSign, createHash } from 'node:crypto';
 import https from 'node:https';
 import http2 from 'node:http2';
 
-import { pushConfig } from '../../config/env';
+import { fcmConfigProblem, pushConfig } from '../../config/env';
 import { logger } from '../../common/utils/logger';
 import { PushToken } from './push-token.model';
 
@@ -40,6 +40,9 @@ const FCM_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const FCM_API = 'https://fcm.googleapis.com/v1/projects';
 const APNS_HOST_PROD = 'api.push.apple.com';
 const APNS_HOST_SANDBOX = 'api.sandbox.push.apple.com';
+
+/** Outcome of the most recent real send, for GET /health (no tokens, no user data). */
+let lastSend: { at: string; attempted: number; delivered: number; failed: number; errors?: string[] } | null = null;
 
 let warnedDisabled = false;
 function warnOnce() {
@@ -345,6 +348,14 @@ export async function sendPushToUsers(
     logger.warn('push_partial_failure', { attempted: tokens.length, delivered, failed });
   }
 
+  lastSend = {
+    at: new Date().toISOString(),
+    attempted: tokens.length,
+    delivered,
+    failed,
+    ...(errors.size ? { errors: [...errors].slice(0, 3) } : {}),
+  };
+
   return {
     attempted: tokens.length,
     delivered,
@@ -352,6 +363,20 @@ export async function sendPushToUsers(
     purged: deadTokens.length,
     skipped: false,
     ...(errors.size ? { errors: [...errors].slice(0, 5) } : {}),
+  };
+}
+
+/** Public, secret-free push status for GET /health. */
+export function publicPushStatus() {
+  return {
+    fcmEnabled: pushConfig.fcmEnabled,
+    apnsEnabled: pushConfig.apnsEnabled,
+    problem:
+      fcmConfigProblem ||
+      (!pushConfig.fcmEnabled
+        ? 'FCM is not configured: set FCM_SERVICE_ACCOUNT_JSON in Azure App Service → Environment variables. Without it no phone receives alerts outside the app.'
+        : null),
+    lastSend,
   };
 }
 

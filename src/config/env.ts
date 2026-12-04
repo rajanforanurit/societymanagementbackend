@@ -94,22 +94,39 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+/** Why FCM is not usable (shown on GET /health and logged at start-up). Empty when fine. */
+export let fcmConfigProblem = '';
+
 const fcmFromServiceAccount = (() => {
-  const raw = parsed.data.FCM_SERVICE_ACCOUNT_JSON;
-  if (!raw.trim()) return null;
-  try {
-    const json = JSON.parse(raw);
-    if (json.project_id && json.client_email && json.private_key) {
-      return {
-        projectId: String(json.project_id),
-        clientEmail: String(json.client_email),
-        privateKey: String(json.private_key),
-      };
+  const raw = parsed.data.FCM_SERVICE_ACCOUNT_JSON.trim();
+  if (!raw) return null;
+  // Accept the downloaded JSON as-is, or base64 of it (safer to paste into Azure).
+  const candidates = [raw];
+  if (!raw.startsWith('{')) {
+    try {
+      candidates.push(Buffer.from(raw, 'base64').toString('utf8').trim());
+    } catch {
+      /* not base64 */
     }
-    return null;
-  } catch {
-    return null;
   }
+  for (const text of candidates) {
+    try {
+      const json = JSON.parse(text);
+      if (json.project_id && json.client_email && json.private_key) {
+        return {
+          projectId: String(json.project_id),
+          clientEmail: String(json.client_email),
+          privateKey: String(json.private_key),
+        };
+      }
+      fcmConfigProblem = 'FCM_SERVICE_ACCOUNT_JSON is JSON but lacks project_id / client_email / private_key (use Firebase → Project settings → Service accounts → Generate new private key).';
+      return null;
+    } catch {
+      /* try next */
+    }
+  }
+  fcmConfigProblem = 'FCM_SERVICE_ACCOUNT_JSON is set but is not valid JSON (or base64 of JSON). Re-paste the whole downloaded file content.';
+  return null;
 })();
 
 const fcm = {
