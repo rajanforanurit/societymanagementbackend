@@ -135,18 +135,21 @@ export async function requestGateApproval(p: GateApprovalRequest) {
   realtime.toFlat(p.flatId, ARRIVED_EVENT[p.type], { title: p.title, body: p.body, ...inboxData });
 
   const exp = Date.now() + env.GATE_ACTION_TTL_MINUTES * 60_000;
+  // MyGate wording on the lock screen / notification shade.
+  const pushTitle = `${card.kindLabel} is waiting at the gate`;
+  const pushBody = [card.name, card.company, card.flatLabel].filter(Boolean).join(' · ') + ' — tap to approve or deny';
   await Promise.all(
     userIds.map(async (uid) => {
-      const data = signedPayload(p.type, card, uid, exp, p.title, p.body);
+      const data = signedPayload(p.type, card, uid, exp, pushTitle, pushBody);
       realtime.toUser(uid, GateEvents.request, data);
       try {
         await sendPushToUsers([uid], {
-          title: p.title,
-          body: p.body,
+          title: pushTitle,
+          body: pushBody,
           data,
           urgent: true,
           ttlSeconds: 300,
-          approval: { category: CATEGORY[p.type], threadId: `gate-${card.entityId}` },
+          approval: { category: CATEGORY[p.type], threadId: `gate-${card.entityId}`, tag: `gate-${card.entityId}` },
         });
       } catch (err) {
         logger.warn('gate_approval_push_failed', { error: (err as Error).message });
@@ -197,8 +200,8 @@ export async function sendGateApprovalTest(userId: string) {
     hasPhoto: 'false',
     decisions: 'APPROVE,REJECT',
   };
-  const title = 'Test: visitor at the gate';
-  const body = 'Tap Approve or Reject to finish the test.';
+  const title = 'Test visitor is waiting at the gate';
+  const body = 'Test alert · nobody is at the gate — tap to open the approval card';
   const data = { ...signedPayload('VISITOR', card, userId, exp, title, body), approvalType: 'TEST', test: 'true' };
   // signedPayload signed it as VISITOR; re-sign as TEST so it can never act on a real visitor.
   data.sig = signGateAction('TEST', id, userId, exp);
@@ -210,7 +213,7 @@ export async function sendGateApprovalTest(userId: string) {
     data,
     urgent: true,
     ttlSeconds: 120,
-    approval: { category: CATEGORY.VISITOR, threadId: `gate-test-${id}` },
+    approval: { category: CATEGORY.VISITOR, threadId: `gate-test-${id}`, tag: `gate-${id}` },
   });
   return {
     testId: id,

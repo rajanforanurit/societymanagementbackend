@@ -2,6 +2,9 @@ import { createPrivateKey, createSign, createHash } from 'node:crypto';
 import https from 'node:https';
 import http2 from 'node:http2';
 
+import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getMessaging, type Message } from 'firebase-admin/messaging';
+
 import { fcmConfigProblem, pushConfig } from '../../config/env';
 import { logger } from '../../common/utils/logger';
 import { PushToken } from './push-token.model';
@@ -17,12 +20,19 @@ export interface PushMessage {
   ttlSeconds?: number;
   /**
    * Resident approval request (visitor / delivery at the gate).
-   * Android: always data-only, so the app's native GatePushReceiver builds the
-   * floating card / lock-screen screen itself, even when the app is killed.
-   * iOS: a time-sensitive alert carrying a notification category whose
-   * Approve / Reject actions are handled in AppDelegate without opening the app.
+   *
+   * Sent like the UPSC Cron app's working pushes: a real `notification` block,
+   * so Android / iOS display it THEMSELVES on every phone, in every state
+   * (another app open, background, killed, locked), without any app code
+   * running. Tapping it opens the app's approval card.
+   *
+   * Android extras: loud "Gate approvals" channel and tag `gate-<id>`. When the
+   * app's native code does run, it replaces this notification (same tag) with
+   * one carrying Deny / Leave at gate / Approve buttons, or a floating card.
+   * iOS: time-sensitive alert with a category whose Approve / Reject actions
+   * are handled in AppDelegate without opening the app.
    */
-  approval?: { category: string; threadId?: string };
+  approval?: { category: string; threadId?: string; tag?: string };
 }
 
 export interface PushResult {
@@ -35,9 +45,6 @@ export interface PushResult {
   errors?: string[];
 }
 
-const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
-const FCM_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const FCM_API = 'https://fcm.googleapis.com/v1/projects';
 const APNS_HOST_PROD = 'api.push.apple.com';
 const APNS_HOST_SANDBOX = 'api.sandbox.push.apple.com';
 
@@ -55,12 +62,6 @@ function warnOnce() {
   });
 }
 
-interface FcmTokenCache {
-  accessToken: string;
-  expiresAt: number;
-}
-let fcmCache: FcmTokenCache | null = null;
-
 function base64url(input: string | Buffer): string {
   return Buffer.from(input)
     .toString('base64')
@@ -69,42 +70,29 @@ function base64url(input: string | Buffer): string {
     .replace(/\//g, '_');
 }
 
-async function fcmAccessToken(): Promise<string> {
-  const { clientEmail, privateKey } = pushConfig.fcm;
-  const now = Math.floor(Date.now() / 1000);
-  if (fcmCache && fcmCache.expiresAt > now + 60) return fcmCache.accessToken;
+/** Android channel for approval requests; the resident app creates it at start-up. */
+export const GATE_APPROVAL_CHANNEL = 'habito_gate_approval_v1';
 
-  const header = { alg: 'RS256', typ: 'JWT' };
-  const claim = {
-    iss: clientEmail,
-    scope: FCM_SCOPE,
-    aud: FCM_TOKEN_URL,
-    iat: now,
-    exp: now + 3600,
-  };
-  const unsigned = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claim))}`;
-  const signer = createSign('RSA-SHA256');
-  signer.update(unsigned);
-  const signature = signer.sign(createPrivateKey(privateKey));
-  const assertion = `${unsigned}.${base64url(signature)}`;
+let fcmAppInstance: App | null = null;
 
-  const body = new URLSearchParams({
-    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-    assertion,
-  });
-
-  const res = await fetch(FCM_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const json = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-  if (!res.ok || !json.access_token) {
-    throw new Error(`FCM OAuth failed (${res.status}): ${json.error ?? 'no access_token in response'}`);
-  }
-  fcmCache = { accessToken: json.access_token, expiresAt: now + (json.expires_in ?? 3600) };
-  return fcmCache.accessToken;
+/** firebase-admin app for FCM, initialised once from the service-account env vars. */
+function fcmApp(): App {
+  if (fcmAppInstance) return fcmAppInstance;
+  const existing = getApps().find((a) => a.name === 'habito-push');
+  fcmAppInstance =
+    existing ??
+    initializeApp(
+      {
+        credential: cert({
+          projectId: pushConfig.fcm.projectId,
+          clientEmail: pushConfig.fcm.clientEmail,
+          privateKey: pushConfig.fcm.privateKey,
+        }),
+        projectId: pushConfig.fcm.projectId,
+      },
+      'habito-push',
+    );
+  return fcmAppInstance;
 }
 
 interface SendOutcome {
@@ -115,73 +103,82 @@ interface SendOutcome {
   error?: string;
 }
 
-function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, string>) {
+/** Builds the firebase-admin message (same shape the UPSC Cron backend sends, plus approval extras). */
+function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, string>): Message {
   const silent = !!msg.silent;
   const approval = silent ? undefined : msg.approval;
-  const dataOnly = silent || !!msg.dataOnly || !!approval;
-  const ttl = msg.ttlSeconds ?? (msg.urgent ? 60 : undefined);
-  const channel = msg.channelId ?? (msg.urgent ? 'habito_visitor' : 'habito_general');
-  const payloadData = dataOnly ? { ...data, title: msg.title, body: msg.body } : data;
-  const android: Record<string, unknown> = { priority: 'high' };
-  if (ttl) android.ttl = `${ttl}s`;
-  if (!dataOnly) {
-    android.notification = {
-      channel_id: channel,
-      sound: 'default',
-      ...(msg.urgent ? { notification_priority: 'PRIORITY_MAX', visibility: 'PUBLIC', default_vibrate_timings: true, default_sound: true } : {}),
-    };
-  }
+  const dataOnly = silent || (!!msg.dataOnly && !approval);
+  const ttlSeconds = msg.ttlSeconds ?? (msg.urgent ? 60 : undefined);
+  const channelId = approval ? GATE_APPROVAL_CHANNEL : msg.channelId ?? (msg.urgent ? 'habito_visitor' : 'habito_general');
+  // Title / body are also in data so the app's native code can redraw the notification.
+  const payloadData: Record<string, string> = dataOnly || approval ? { ...data, title: msg.title, body: msg.body } : data;
+
   const apnsHeaders: Record<string, string> = silent
     ? { 'apns-priority': '5', 'apns-push-type': 'background' }
     : { 'apns-priority': '10', 'apns-push-type': 'alert' };
-  if (ttl) apnsHeaders['apns-expiration'] = String(Math.floor(Date.now() / 1000) + ttl);
-  const aps: Record<string, unknown> = silent
-    ? { 'content-available': 1 }
-    : {
-        ...(approval
-          ? { alert: { title: msg.title, body: msg.body }, category: approval.category, 'thread-id': approval.threadId ?? 'gate-approval' }
-          : {}),
-        sound: 'default',
-        'content-available': 1,
-        ...(msg.urgent ? { 'interruption-level': 'time-sensitive' } : {}),
-      };
+  if (ttlSeconds) apnsHeaders['apns-expiration'] = String(Math.floor(Date.now() / 1000) + ttlSeconds);
+
   return {
     token,
     ...(dataOnly ? {} : { notification: { title: msg.title, body: msg.body } }),
     data: payloadData,
-    android,
-    apns: { headers: apnsHeaders, payload: { aps } },
+    android: {
+      priority: 'high',
+      ...(ttlSeconds ? { ttl: ttlSeconds * 1000 } : {}),
+      ...(dataOnly
+        ? {}
+        : {
+            notification: {
+              channelId,
+              sound: 'default',
+              ...(approval?.tag ? { tag: approval.tag } : {}),
+              ...(msg.urgent || approval
+                ? { priority: 'max' as const, visibility: 'public' as const, defaultVibrateTimings: true, defaultSound: true }
+                : {}),
+            },
+          }),
+    },
+    apns: {
+      headers: apnsHeaders,
+      payload: {
+        aps: silent
+          ? { contentAvailable: true }
+          : {
+              ...(approval
+                ? { alert: { title: msg.title, body: msg.body }, category: approval.category, threadId: approval.threadId ?? 'gate-approval' }
+                : {}),
+              sound: 'default',
+              contentAvailable: true,
+              ...(msg.urgent || approval ? { 'interruption-level': 'time-sensitive' } : {}),
+            },
+      },
+    },
   };
 }
 
+const FCM_DEAD_TOKEN_CODES = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token',
+]);
+
 async function sendFcm(token: string, msg: PushMessage): Promise<SendOutcome> {
   try {
-    const accessToken = await fcmAccessToken();
-    const projectId = pushConfig.fcm.projectId;
     const stringData = Object.fromEntries(
       Object.entries(msg.data ?? {}).map(([k, v]) => [k, String(v)]),
     );
-    const res = await fetch(`${FCM_API}/${projectId}/messages:send`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ message: buildFcmMessage(token, msg, stringData) }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (res.status === 404) return { ok: false, unregistered: true, provider: 'fcm', status: 404 };
-    const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; status?: string } };
-    if (!res.ok) {
-      const status = json?.error?.status;
-      if (status === 'UNREGISTERED' || status === 'NOT_FOUND') {
-        return { ok: false, unregistered: true, provider: 'fcm', status: res.status, error: json?.error?.message };
-      }
-      return { ok: false, provider: 'fcm', status: res.status, error: json?.error?.message ?? 'FCM send failed' };
-    }
-    return { ok: true, provider: 'fcm', status: res.status };
+    await getMessaging(fcmApp()).send(buildFcmMessage(token, msg, stringData));
+    return { ok: true, provider: 'fcm', status: 200 };
   } catch (err) {
-    return { ok: false, provider: 'fcm', error: err instanceof Error ? err.message : String(err) };
+    const e = err as { code?: string; errorInfo?: { code?: string }; message?: string };
+    const code = e?.code ?? e?.errorInfo?.code ?? '';
+    if (FCM_DEAD_TOKEN_CODES.has(code)) {
+      return { ok: false, unregistered: true, provider: 'fcm', error: code };
+    }
+    const hint =
+      code === 'messaging/mismatched-credential' || /SenderId mismatch/i.test(e?.message ?? '')
+        ? ' (the service account is from a different Firebase project than the app\'s google-services.json)'
+        : '';
+    return { ok: false, provider: 'fcm', error: `${code || 'fcm-error'}: ${e?.message ?? String(err)}${hint}` };
   }
 }
 
@@ -297,6 +294,7 @@ export async function sendPushToUsers(
 
   const tokens = (await PushToken.find({ userId: { $in: unique } }).select('token platform')) as any[];
   if (!tokens.length) {
+    lastSend = { at: new Date().toISOString(), attempted: 0, delivered: 0, failed: 0, errors: ['No registered device for the target user(s): the app never sent its push token after login.'] };
     return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: false };
   }
 
@@ -371,6 +369,8 @@ export function publicPushStatus() {
   return {
     fcmEnabled: pushConfig.fcmEnabled,
     apnsEnabled: pushConfig.apnsEnabled,
+    // Not secret (it is inside every APK). Must equal "project_id" in the app's google-services.json.
+    fcmProjectId: pushConfig.fcm.projectId || null,
     problem:
       fcmConfigProblem ||
       (!pushConfig.fcmEnabled
