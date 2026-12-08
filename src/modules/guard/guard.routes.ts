@@ -9,6 +9,7 @@ import { deliveryService as dl } from '../delivery/delivery.service';
 import * as ds from '../delivery/delivery.schema';
 import { Delivery } from '../delivery/delivery.model';
 import { domesticService as dh } from '../domestic-help/domestic.service';
+import { maidService } from '../domestic-help/maid.service';
 import * as dhs from '../domestic-help/domestic.schema';
 import { EmergencyAlert } from '../emergency/emergency.model';
 import * as es from '../emergency/emergency.schema';
@@ -38,6 +39,7 @@ const activityItem = z.object({
   company: z.string().optional(),
   status: z.string(),
   at: z.string(),
+  attendanceDate: z.iso.date().optional(),
 });
 
 const dashboardItem = z.object({
@@ -118,7 +120,11 @@ guardRouter
     ok(res, view);
   } })
   .add({ method: 'post', path: '/domestic-help/check-in', summary: 'Check in a domestic worker and notify assigned flats', body: dhs.guardHelpGateBody, response: dhs.guardHelpView, status: 200, errors: [403, 404, 409], feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.checkIn(ctx(req), req.valid.body.code), 'Checked in') })
-  .add({ method: 'post', path: '/domestic-help/attendance', summary: 'Mark a maid present for the society day using her six-digit code', description: 'Repeating a successful submission for the same maid and society day returns her first check-in.', body: dhs.guardHelpGateBody, bodyExample: { code: '001234' }, response: dhs.guardMaidAttendanceItem, errors: [403, 404, 409], feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.markMaidAttendance(ctx(req), req.valid.body.code), 'Attendance recorded') })
+  .add({ method: 'get', path: '/domestic-help/maids', summary: 'List maids available for attendance', feature: 'domesticHelp', query: listQuery, response: dhs.staffMaidList, handler: async (req, res) => ok(res, await maidService.list(sid(req), req.valid.query, true)) })
+  .add({ method: 'get', path: '/domestic-help/maid-properties', summary: 'List property labels for maid assignments', feature: 'domesticHelp', response: z.array(dhs.maidPropertyItem), handler: async (req, res) => ok(res, await maidService.properties(sid(req))) })
+  .add({ method: 'post', path: '/domestic-help/maids', summary: 'Add a maid to the society roster', feature: 'domesticHelp', body: dhs.staffMaidCreateBody, response: dhs.staffMaidItem, status: 201, errors: [400], handler: async (req, res) => created(res, await maidService.create(ctx(req), req.valid.body), 'Maid added') })
+  .add({ method: 'patch', path: '/domestic-help/maids/:id/properties', summary: 'Add or remove a maid’s property assignments', feature: 'domesticHelp', params: idParam, body: dhs.guardMaidPropertiesBody, response: dhs.staffMaidItem, errors: [400, 404], handler: async (req, res) => ok(res, await maidService.update(ctx(req), req.valid.params.id, { properties: req.valid.body }, true), 'Properties updated') })
+  .add({ method: 'put', path: '/domestic-help/maids/:id/attendance', summary: 'Mark a maid present on a selected society date', description: 'The date cannot be in the future. Repeated marks return the first record for that date.', feature: 'domesticHelp', params: idParam, body: dhs.guardMaidAttendanceBody, response: dhs.guardMaidAttendanceItem, errors: [400, 404, 409], handler: async (req, res) => ok(res, await dh.markMaidAttendance(ctx(req), req.valid.params.id, req.valid.body.date), 'Attendance recorded') })
   .add({ method: 'post', path: '/domestic-help/check-out', summary: 'Check out a domestic worker', body: dhs.guardHelpGateBody, response: dhs.guardHelpView, status: 200, errors: [403, 404, 409], feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.checkOut(ctx(req), req.valid.body.code), 'Checked out') })
   .add({ method: 'get', path: '/domestic-help/expected', summary: 'Verified domestic workers for today\'s roster', response: z.array(z.object({ id: z.string(), name: z.string(), helpType: z.string(), flats: z.array(z.string().optional()) })), feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.expectedToday(sid(req))) })
   .add({ method: 'post', path: '/domestic-help/unauthorized-report', summary: 'Report an unauthorized domestic-help visit', body: dhs.unauthorizedReportBody, response: es.incidentItem, status: 201, feature: 'domesticHelp', handler: async (req: Request, res: Response) => created(res, await reportIncident(sid(req), req.auth.userId, 'GUARD', { type: 'TRESPASS', description: `Unauthorized domestic help visit: ${req.valid.body.name ?? req.valid.body.helpId ?? 'unknown'}. ${req.valid.body.description}`, flatId: req.valid.body.flatId, attachments: [] }), 'Report recorded') })

@@ -4,7 +4,7 @@ import { created, ok, paged } from '../responses/respond';
 import { idParam } from '../validators/common';
 import { ModuleRouter } from './router';
 import { ListingService } from '../../modules/marketplace/listing.factory';
-import { reportBody, reportItem, reportQuery, myListingQuery, adminListingUpdate } from '../../modules/marketplace/marketplace.schema';
+import { reportBody, reportItem, reportQuery, resolveReportBody, myListingQuery, adminListingUpdate } from '../../modules/marketplace/marketplace.schema';
 import { Permission as P } from '../constants/permissions';
 
 export interface ListingRouteConfig {
@@ -56,6 +56,7 @@ export function adminListingRoutes(mr: ModuleRouter, c: ListingRouteConfig) {
   const perm = [P.LISTING_MANAGE];
   mr.add({ method: 'get', path, summary: `List all ${name.toLowerCase()}s (any status)`, description: 'status=SUBMITTED shows pending submissions. Approve/reject/request-changes through /api/v1/admin/approvals.', permissions: perm, query: c.adminQuery, response: c.item, paginated: true, handler: async (req: Request, res: Response) => paged(res, await svc.adminList(sid(req), req.valid.query)) })
     .add({ method: 'get', path: `${path}/reports`, summary: `Reports filed against ${name.toLowerCase()}s`, permissions: perm, query: reportQuery, response: reportItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await svc.reports(sid(req), req.valid.query)) })
+    .add({ method: 'post', path: `${path}/reports/:id/resolve`, summary: 'Dismiss a report or remove its listing', permissions: perm, params: idParam, body: resolveReportBody, response: reportItem, errors: [404, 409], handler: async (req: Request, res: Response) => ok(res, await svc.resolveReport(sid(req), req.auth.userId, req.valid.params.id, req.valid.body.decision), 'Report resolved') })
     .add({ method: 'get', path: `${path}/:id`, summary: `Get ${name.toLowerCase()} with moderation fields`, permissions: perm, params: idParam, response: c.item, handler: async (req: Request, res: Response) => ok(res, await svc.adminGet(sid(req), req.valid.params.id)) })
     .add({ method: 'patch', path: `${path}/:id`, summary: 'Edit inappropriate content', permissions: perm, params: idParam, body: c.adminUpdate ?? adminListingUpdate, response: c.item, handler: async (req: Request, res: Response) => ok(res, await svc.adminUpdate(sid(req), req.auth.userId, req.valid.params.id, req.valid.body), 'Updated') })
     .add({ method: 'delete', path: `${path}/:id`, summary: 'Remove listing from circulation', permissions: perm, params: idParam, response: null, handler: async (req: Request, res: Response) => {

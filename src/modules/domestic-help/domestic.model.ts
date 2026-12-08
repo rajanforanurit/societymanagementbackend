@@ -2,6 +2,26 @@ import { Schema } from 'mongoose';
 import { AttendanceStatus, DomesticHelpStatus, DomesticHelpType, HelpPaymentType, ServiceCategory, vals } from '../../common/constants/enums';
 import { defineModel, makeSchema, ref, refReq } from '../../common/models/makeSchema';
 
+export const guardMaidFilter = {
+  helpType: 'MAID',
+  $or: [{ status: 'VERIFIED' }, { status: 'PENDING_VERIFICATION', allowPendingGateAttendance: true }],
+};
+
+export const domesticHelpUniqueFields = {
+  code: 'domestic_help_unique_entry_code',
+  mobile: 'domestic_help_unique_mobile',
+} as const;
+
+export function domesticHelpIndexOptions(field: keyof typeof domesticHelpUniqueFields) {
+  return { name: domesticHelpUniqueFields[field], unique: true, partialFilterExpression: { isDeleted: false, [field]: { $type: 'string' } } };
+}
+
+export const staffMaidRegistrationIndex = { societyId: 1, staffRegistrationPhotoId: 1 } as const;
+export const staffMaidRegistrationIndexOptions = {
+  unique: true,
+  partialFilterExpression: { staffRegistrationPhotoId: { $type: 'objectId' } },
+};
+
 const documentRefSchema = new Schema(
   {
     type: { $type: String },
@@ -17,23 +37,41 @@ export const DomesticHelp = defineModel(
     {
       registeredBy: refReq('User', { index: true }),
       name: { type: String, required: true, trim: true },
-      mobile: { type: String, required: true, trim: true },
+      mobile: { type: String, trim: true },
       helpType: { type: String, enum: vals(DomesticHelpType), required: true, index: true },
       photoFileId: ref('File'),
+      staffRegistrationPhotoId: ref('File', { select: false }),
       idProofFileId: ref('File'),
       status: { type: String, enum: vals(DomesticHelpStatus), default: 'PENDING_VERIFICATION', index: true },
       verifiedBy: ref('User'),
       verifiedAt: Date,
       rejectionReason: String,
-      code: { type: String, required: true },
+      code: String,
+      workType: String,
+      workingHours: { start: String, end: String },
       allowPendingGateAttendance: { type: Boolean, default: false },
       flats: [{ flatId: refReq('Flat'), flatLabel: String, since: { type: Date, default: Date.now }, salaryMonthly: Number }],
       ratingAvg: { type: Number, default: 0 },
       ratingCount: { type: Number, default: 0 },
     },
-    { indexes: [[{ societyId: 1, code: 1 }, { unique: true, partialFilterExpression: { isDeleted: false } }], [{ societyId: 1, mobile: 1 }, { unique: true, partialFilterExpression: { isDeleted: false } }], [{ societyId: 1, 'flats.flatId': 1 }]] },
+    { indexes: [
+      [{ societyId: 1, code: 1 }, domesticHelpIndexOptions('code')],
+      [{ societyId: 1, mobile: 1 }, domesticHelpIndexOptions('mobile')],
+      [staffMaidRegistrationIndex, staffMaidRegistrationIndexOptions],
+      [{ societyId: 1, 'flats.flatId': 1 }],
+    ] },
   ),
 );
+
+const domesticJson = DomesticHelp.schema.get('toJSON');
+DomesticHelp.schema.set('toJSON', {
+  ...domesticJson,
+  transform: (doc: any, value: any, options: any) => {
+    const result = typeof domesticJson?.transform === 'function' ? domesticJson.transform(doc, value, options) : value;
+    if (result.helpType === 'MAID') delete result.code;
+    return result;
+  },
+});
 
 export const DomesticAttendance = defineModel(
   'DomesticAttendance',
@@ -41,7 +79,7 @@ export const DomesticAttendance = defineModel(
     {
       helpId: refReq('DomesticHelp', { index: true }),
       date: { type: String, required: true },
-      entries: [{ gateId: ref('Gate'), checkInAt: Date, checkOutAt: Date, markedBy: ref('User') }],
+      entries: [{ gateId: ref('Gate'), checkInAt: Date, checkOutAt: Date, markedBy: ref('User'), attendanceDate: String }],
       marks: [{ flatId: refReq('Flat'), status: { type: String, enum: vals(AttendanceStatus) }, note: String, markedBy: ref('User'), at: { type: Date, default: Date.now } }],
     },
     { audited: false, indexes: [[{ societyId: 1, helpId: 1, date: 1 }, { unique: true }], [{ societyId: 1, date: 1 }]] },

@@ -9,6 +9,7 @@ import { crudController } from '../../common/services/crud.controller';
 import { idParam, listQuery } from '../../common/validators/common';
 import * as s from './domestic.schema';
 import { domesticAdminService, domesticService as d, listReviews, providerService, reviewHelper, reviewProvider } from './domestic.service';
+import { maidService } from './maid.service';
 
 const sid = (r: Request) => r.auth.societyId!;
 
@@ -20,8 +21,8 @@ export const domesticResidentRouter = new ModuleRouter('/api/v1/user', {
   feature: 'domesticHelp',
 });
 domesticResidentRouter
-  .add({ method: 'post', path: '/domestic-help', summary: 'Register a domestic worker', description: 'Starts in PENDING_VERIFICATION. A 6-digit entry code is generated for the gate.', body: s.registerHelpBody, response: s.helpItem, status: 201, errors: [409], handler: async (req: Request, res: Response) => created(res, await d.register(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Domestic help registered') })
-  .add({ method: 'post', path: '/domestic-help/maids', summary: 'Register a maid with a photo and generate her attendance code', body: s.registerMaidBody, response: s.helpItem, status: 201, errors: [400, 403, 409], handler: async (req: Request, res: Response) => created(res, await d.registerMaid(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Maid registered') })
+  .add({ method: 'post', path: '/domestic-help', summary: 'Register a domestic worker', description: 'Starts in PENDING_VERIFICATION. Workers outside the maid roster receive a gate entry code.', body: s.registerHelpBody, response: s.helpItem, status: 201, errors: [409], handler: async (req: Request, res: Response) => created(res, await d.register(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Domestic help registered') })
+  .add({ method: 'post', path: '/domestic-help/maids', summary: 'Register a maid with a photo for the guard roster', body: s.registerMaidBody, response: s.helpItem.omit({ code: true }), status: 201, errors: [400, 403, 409], handler: async (req: Request, res: Response) => created(res, await d.registerMaid(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Maid registered') })
   .add({ method: 'get', path: '/domestic-help', summary: 'My domestic help', query: s.helpQuery, response: s.helpItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await d.mine(sid(req), req.auth.flatIds, req.valid.query)) })
   .add({ method: 'get', path: '/domestic-help/directory', summary: 'Search verified maids, drivers, cooks and cleaners', query: s.directoryQuery, response: s.helpDirectoryItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await d.directory(sid(req), req.valid.query)) })
   .add({ method: 'post', path: '/domestic-help/:id/hire', summary: 'Add a verified helper to my flat', params: idParam, body: s.hireBody, response: s.helpItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await d.hire(sid(req), req.auth.residents, req.valid.params.id, req.valid.body), 'Helper added') })
@@ -42,7 +43,14 @@ export const domesticAdminRouter = new ModuleRouter('/api/v1/admin', {
   roles: [UserType.SOCIETY_ADMIN],
   societyScoped: true,
 });
+const maidAccess = { permissions: [P.DOMESTIC_HELP_MANAGE], feature: 'domesticHelp' as const };
+const actor = (req: Request) => ({ societyId: sid(req), userId: req.auth.userId });
+
 domesticAdminRouter
+  .add({ method: 'get', path: '/domestic-help/maids', ...maidAccess, summary: 'List the society maid roster', query: listQuery, response: s.staffMaidList, handler: async (req, res) => ok(res, await maidService.list(sid(req), req.valid.query, false)) })
+  .add({ method: 'get', path: '/domestic-help/maid-properties', ...maidAccess, summary: 'List property labels for maid assignments', response: z.array(s.maidPropertyItem), handler: async (req, res) => ok(res, await maidService.properties(sid(req))) })
+  .add({ method: 'post', path: '/domestic-help/maids', ...maidAccess, summary: 'Add a maid to the society roster', body: s.staffMaidCreateBody, response: s.staffMaidItem, status: 201, errors: [400], handler: async (req, res) => created(res, await maidService.create(actor(req), req.valid.body), 'Maid added') })
+  .add({ method: 'patch', path: '/domestic-help/maids/:id', ...maidAccess, summary: 'Update a maid profile, property assignments or roster status', params: idParam, body: s.adminMaidUpdateBody, response: s.staffMaidItem, errors: [400, 404], handler: async (req, res) => ok(res, await maidService.update(actor(req), req.valid.params.id, req.valid.body, false), 'Maid updated') })
   .add({ method: 'get', path: '/domestic-help', summary: 'List all domestic help in the society', permissions: [P.DOMESTIC_HELP_MANAGE], feature: 'domesticHelp', query: s.helpQuery, response: s.helpItem.omit({ code: true }), paginated: true, handler: async (req: Request, res: Response) => paged(res, await domesticAdminService.list(sid(req), req.valid.query)) })
   .add({ method: 'post', path: '/domestic-help/:id/review', summary: 'Verify, reject or suspend a domestic worker', permissions: [P.DOMESTIC_HELP_MANAGE], feature: 'domesticHelp', params: idParam, body: s.verifyHelpBody, response: s.helpItem, status: 200, handler: async (req: Request, res: Response) => ok(res, await d.review(sid(req), req.valid.params.id, req.valid.body.decision, req.valid.body.reason, req.auth.userId), 'Review saved') });
 crudRoutes(domesticAdminRouter, { path: '/service-providers', name: 'Service provider', controller: crudController(providerService, { label: 'Service provider' }), create: s.providerBody, query: s.providerQuery, item: s.providerItem, read: [P.VENDOR_MANAGE], write: [P.VENDOR_MANAGE], feature: 'domesticHelp' });

@@ -35,6 +35,7 @@ export const adminListingQuery = marketplaceQuery.extend({ status: z.enum(vals(A
 export const adminListingUpdate = z.object({ title: z.string().trim().min(3).max(150), description: z.string().trim().min(10).max(5000), images: z.array(objectId).max(10), tags: z.array(z.string()).max(10), moderationNotes: z.string().max(500), categoryId: objectId, price: money }).partial();
 export const reportBody = z.object({ reason: z.string().trim().min(3).max(100), details: z.string().max(500).optional() });
 export const reportQuery = listQuery.extend({ status: z.enum(vals(ReportStatus)).optional() });
+export const resolveReportBody = z.object({ decision: z.enum(['DISMISSED', 'REMOVED']) });
 export const reportItem = entity({ listingId: objectId, listingModel: z.string(), reportedBy: objectId, reason: z.string(), details: z.string().optional(), status: z.enum(vals(ReportStatus)) });
 
 export const categoryBody = z.object({ name: z.string().trim().min(2).max(60), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9-]{2,40}$/), parentId: objectId.optional(), order: z.number().int().default(0), isActive: z.boolean().default(true), expiryDays: z.number().int().min(1).max(365).optional() });

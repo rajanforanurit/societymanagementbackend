@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AttendanceStatus, DomesticHelpStatus, DomesticHelpType, HelpPaymentType, ServiceCategory, vals } from '../../common/constants/enums';
 import { entity } from '../../common/responses/schemas';
-import { dateOnly, dateTime, listQuery, mobile, money, objectId } from '../../common/validators/common';
+import { dateOnly, dateTime, hhmm, idList, listQuery, mobile, money, objectId } from '../../common/validators/common';
 
 const hType = z.enum(vals(DomesticHelpType));
 export const registerHelpBody = z.object({ name: z.string().trim().min(2).max(120), mobile, helpType: hType, photoFileId: objectId.optional(), idProofFileId: objectId.optional(), flatId: objectId.optional(), salaryMonthly: money.optional() });
@@ -9,7 +9,7 @@ export const registerMaidBody = registerHelpBody.pick({ name: true, mobile: true
 export const hireBody = z.object({ flatId: objectId.optional(), salaryMonthly: money.optional() });
 export const helpItem = entity({
   name: z.string(),
-  mobile: z.string(),
+  mobile: z.string().optional(),
   helpType: hType,
   status: z.enum(vals(DomesticHelpStatus)),
   code: z.string().optional(),
@@ -52,4 +52,33 @@ export const guardHelpVerifyBody = z.object({ code: z.string().regex(/^\d{6}$/) 
 export const guardHelpGateBody = z.object({ code: z.string().regex(/^\d{6}$/) });
 export const unauthorizedReportBody = z.object({ helpId: objectId.optional(), name: z.string().max(120).optional(), flatId: objectId.optional(), description: z.string().trim().min(5).max(500) });
 export const guardHelpView = z.object({ id: objectId, name: z.string(), helpType: hType, status: z.enum(vals(DomesticHelpStatus)), assignedFlats: z.array(z.object({ flatId: objectId, flatLabel: z.string().optional() })), checkedIn: z.boolean() });
+const maidHours = z.object({ start: hhmm, end: hhmm }).refine(({ start, end }) => start !== end, 'Start and end times must differ');
+const maidProfile = z.object({
+  name: registerHelpBody.shape.name,
+  photoFileId: objectId,
+  workType: z.string().trim().min(2).max(80),
+  workingHours: maidHours,
+});
+const maidPropertyChanges = z.strictObject({
+  addFlatIds: idList.default([]),
+  removeFlatIds: idList.default([]),
+}).refine(({ addFlatIds, removeFlatIds }) => {
+  const removed = new Set(removeFlatIds.map((id) => id.toLowerCase()));
+  return addFlatIds.every((id) => !removed.has(id.toLowerCase()));
+}, 'A property cannot be both added and removed');
+export const staffMaidCreateBody = maidProfile.extend({ flatIds: idList.min(1) }).strict();
+export const adminMaidUpdateBody = maidProfile.partial().extend({
+  properties: maidPropertyChanges.optional(),
+  status: z.enum(['VERIFIED', 'SUSPENDED']).optional(),
+}).strict();
+export const guardMaidPropertiesBody = maidPropertyChanges;
+export const maidPropertyItem = z.object({ flatId: objectId, flatLabel: z.string() });
+export const staffMaidItem = maidProfile.partial().required({ name: true }).extend({
+  id: objectId,
+  workType: z.string(),
+  status: z.enum(vals(DomesticHelpStatus)),
+  flats: z.array(maidPropertyItem),
+});
+export const staffMaidList = z.object({ items: z.array(staffMaidItem), totalPages: z.number().int(), today: dateOnly });
+export const guardMaidAttendanceBody = z.strictObject({ date: dateOnly });
 export const guardMaidAttendanceItem = z.object({ helpId: objectId, name: z.string(), date: dateOnly, firstCheckInAt: dateTime, alreadyMarked: z.boolean() });

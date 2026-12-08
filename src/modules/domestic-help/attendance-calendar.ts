@@ -42,13 +42,15 @@ export interface GateEntry {
   _id?: unknown;
   checkInAt?: Date;
   checkOutAt?: Date;
+  attendanceDate?: string;
 }
 
 export function firstCheckIns(entries: GateEntry[], dateOf: (at: Date) => string, since?: Date) {
   const firstByDate = new Map<string, Date>();
-  for (const { checkInAt } of entries) {
-    if (!checkInAt || (since && checkInAt < since)) continue;
-    const date = dateOf(checkInAt);
+  for (const { checkInAt, attendanceDate } of entries) {
+    if (!checkInAt) continue;
+    if (since && (attendanceDate ? attendanceDate < dateOf(since) : checkInAt < since)) continue;
+    const date = attendanceDate ?? dateOf(checkInAt);
     const first = firstByDate.get(date);
     if (!first || checkInAt < first) firstByDate.set(date, checkInAt);
   }

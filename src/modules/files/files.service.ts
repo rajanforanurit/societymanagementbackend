@@ -7,7 +7,7 @@ import { env } from '../../config/env';
 import { AdminProfile } from '../admin/admin.model';
 import { User } from '../auth/auth.model';
 import { CommunityPost, Notice } from '../community/community.model';
-import { DomesticHelp } from '../domestic-help/domestic.model';
+import { DomesticHelp, guardMaidFilter } from '../domestic-help/domestic.model';
 import { Resident } from '../resident/resident.model';
 import { Flat } from '../society/society.model';
 import { File } from './files.model';
@@ -119,12 +119,13 @@ async function findAvatarElsewhere(societyId: string, id: string) {
   return (await isSocietyMember(societyId, file.uploadedBy)) ? file : null;
 }
 
-async function canSeePrivate(societyId: string, userId: string, file: any, isAdmin: boolean, residentFlatIds: string[]) {
+async function canSeePrivate(societyId: string, userId: string, file: any, isAdmin: boolean, residentFlatIds: string[], isGuard: boolean) {
   if (isAdmin || String(file.uploadedBy) === userId) return true;
   if (file.purpose === 'PROFILE') return true;
   if (file.purpose === 'DOMESTIC_HELP') {
+    if (isGuard) return Boolean(await DomesticHelp.exists({ societyId, photoFileId: file._id, ...guardMaidFilter }));
     if (!residentFlatIds.length) return false;
-    return Boolean(await DomesticHelp.exists({ societyId, helpType: 'MAID', registeredBy: file.uploadedBy, photoFileId: file._id, 'flats.flatId': { $in: residentFlatIds } }));
+    return Boolean(await DomesticHelp.exists({ societyId, helpType: 'MAID', photoFileId: file._id, 'flats.flatId': { $in: residentFlatIds } }));
   }
   if (await CommunityPost.exists({ societyId, $or: [{ images: file._id }, { attachments: file._id }], status: { $in: ['APPROVED', 'PUBLISHED'] } })) return true;
   return noticeAttachmentVisible(societyId, file._id, residentFlatIds);
@@ -146,10 +147,10 @@ async function noticeAttachmentVisible(societyId: string, fileId: unknown, resid
   return notices.some((n) => (n.audience?.towerIds ?? []).some((t: unknown) => towers.has(String(t))));
 }
 
-export async function resolveFile(societyId: string, userId: string, id: string, isAdmin: boolean, residentFlatIds: string[] = []) {
+export async function resolveFile(societyId: string, userId: string, id: string, isAdmin: boolean, residentFlatIds: string[] = [], isGuard = false) {
   const file: any = (await File.findOne({ _id: id, societyId }).select('+storageName')) ?? (await findAvatarElsewhere(societyId, id));
   if (!file) throw ApiError.notFound('File not found');
-  if (file.visibility === 'PRIVATE' && !(await canSeePrivate(societyId, userId, file, isAdmin, residentFlatIds))) throw ApiError.forbidden('You cannot access this file', 'FILE_FORBIDDEN');
+  if (file.visibility === 'PRIVATE' && !(await canSeePrivate(societyId, userId, file, isAdmin, residentFlatIds, isGuard))) throw ApiError.forbidden('You cannot access this file', 'FILE_FORBIDDEN');
   return { file, fullPath: path.join(dir, file.storageName) };
 }
 

@@ -5,6 +5,10 @@ import { dateOnly, dateTime, email, listQuery, mobile, money, objectId } from '.
 
 const doc = z.object({ type: z.string().min(2).max(40), fileId: objectId, verified: z.boolean().default(false) });
 export const staffBody = z.object({ name: z.string().trim().min(2).max(120), mobile, staffType: z.enum(vals(StaffType)), employeeCode: z.string().max(30).optional(), vendorId: objectId.optional(), salaryMonthly: money.optional(), joinedAt: dateOnly.optional(), photoFileId: objectId.optional(), documents: z.array(doc).max(10).default([]), status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE') });
+export const staffUpdateBody = staffBody.extend({
+  documents: staffBody.shape.documents.removeDefault(),
+  status: staffBody.shape.status.removeDefault(),
+}).partial();
 export const staffItem = entity({ name: z.string(), mobile: z.string(), staffType: z.enum(vals(StaffType)), employeeCode: z.string().optional(), vendorId: objectId.optional(), verified: z.boolean(), status: z.string(), documents: z.array(z.object({ type: z.string(), fileId: objectId, verified: z.boolean() })) });
 export const staffQuery = listQuery.extend({ staffType: z.enum(vals(StaffType)).optional(), status: z.enum(['ACTIVE', 'INACTIVE']).optional(), verified: z.enum(['true', 'false']).transform((v) => v === 'true').optional(), vendorId: objectId.optional() });
 export const verifyDocsBody = z.object({ verified: z.boolean(), documentTypes: z.array(z.string()).optional() });

@@ -17,6 +17,30 @@ export const amenityBody = z.object({
   slotDurationMinutes: z.number().int().refine((v) => [15, 30, 45, 60, 90, 120, 180, 240].includes(v), 'Unsupported slot duration').default(60),
   cancellation: z.object({ freeUntilHours: z.number().int().min(0).max(720).default(24), refundPercentAfter: z.number().min(0).max(100).default(0) }).default({ freeUntilHours: 24, refundPercentAfter: 0 }),
 });
+const pricingUpdate = amenityBody.shape.pricing.removeDefault();
+const rulesUpdate = amenityBody.shape.rules.removeDefault();
+const cancellationUpdate = amenityBody.shape.cancellation.removeDefault();
+export const amenityUpdateBody = z.object({
+  ...amenityBody.shape,
+  type: amenityBody.shape.type.removeDefault(),
+  images: amenityBody.shape.images.removeDefault(),
+  capacity: amenityBody.shape.capacity.removeDefault(),
+  status: amenityBody.shape.status.removeDefault(),
+  requiresApproval: amenityBody.shape.requiresApproval.removeDefault(),
+  pricing: pricingUpdate.extend({
+    perSlot: pricingUpdate.shape.perSlot.removeDefault(),
+    deposit: pricingUpdate.shape.deposit.removeDefault(),
+  }).partial(),
+  rules: rulesUpdate.extend({
+    maxActiveBookingsPerFlat: rulesUpdate.shape.maxActiveBookingsPerFlat.removeDefault(),
+    advanceDays: rulesUpdate.shape.advanceDays.removeDefault(),
+  }).partial(),
+  slotDurationMinutes: amenityBody.shape.slotDurationMinutes.removeDefault(),
+  cancellation: cancellationUpdate.extend({
+    freeUntilHours: cancellationUpdate.shape.freeUntilHours.removeDefault(),
+    refundPercentAfter: cancellationUpdate.shape.refundPercentAfter.removeDefault(),
+  }).partial(),
+}).partial();
 export const amenityItem = entity({ name: z.string(), type: z.enum(vals(AmenityType)), description: z.string().optional(), images: z.array(objectId), capacity: z.number().int(), status: z.string(), requiresApproval: z.boolean(), pricing: z.object({ perSlot: z.number(), deposit: z.number() }), rules: z.object({ maxActiveBookingsPerFlat: z.number().int(), advanceDays: z.number().int() }), operatingHours: z.array(z.object({ day: z.string(), open: z.string(), close: z.string() })), slotDurationMinutes: z.number().int(), cancellation: z.object({ freeUntilHours: z.number(), refundPercentAfter: z.number() }), blockedSlots: z.array(z.object({ date: z.string(), startTime: z.string().optional(), endTime: z.string().optional(), reason: z.string().optional() })) });
 export const amenityQuery = listQuery.extend({ type: z.enum(vals(AmenityType)).optional(), status: z.enum(['ACTIVE', 'INACTIVE']).optional() });
 export const blockBody = z.object({ date: dateOnly, startTime: hhmm.optional(), endTime: hhmm.optional(), reason: z.string().max(200).optional() });

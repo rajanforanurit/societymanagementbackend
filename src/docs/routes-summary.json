@@ -2,7 +2,7 @@
   "title": "Society Management Platform API",
   "version": "1.0.0",
   "generatedFrom": "src/docs/openapi.yaml",
-  "totalRoutes": 465,
+  "totalRoutes": 510,
   "sections": {
     "Approvals": {
       "description": "Reusable approval workflow: DRAFT → SUBMITTED → UNDER_REVIEW → APPROVED/REJECTED → PUBLISHED → EXPIRED/REMOVED. Used by marketplace listings, property listings, community posts and move-in/out requests.",
@@ -21,7 +21,7 @@
     },
     "Authentication": {
       "description": "Registration, OTP, login, token refresh and session management",
-      "count": 13,
+      "count": 15,
       "routes": [
         "POST /api/v1/auth/otp/request [public] - Request an OTP",
         "POST /api/v1/auth/register [public] - Register a resident account",
@@ -33,9 +33,11 @@
         "POST /api/v1/auth/password/forgot [public] - Request a password-reset OTP",
         "POST /api/v1/auth/password/reset [public] - Reset password with OTP",
         "POST /api/v1/auth/password/change - Change password",
+        "PATCH /api/v1/auth/profile - Update my account profile",
+        "PUT /api/v1/auth/notification-preferences - Update my account notification preferences",
         "GET /api/v1/auth/me - Current account, memberships and effective permissions",
         "GET /api/v1/auth/societies/search [public] - Search active societies to join",
-        "POST /api/v1/auth/societies/register [public] - Submit a society registration request"
+        "GET /api/v1/auth/societies/{id}/flats - List an active society's flats (for the join flow)"
       ]
     },
     "Files": {
@@ -48,13 +50,16 @@
     },
     "Guard": {
       "description": "Simplified security interface. Guards only see minimal data (flat label, visitor details) for their own society and gate; residents' personal and financial data is never exposed.",
-      "count": 40,
+      "count": 44,
       "routes": [
+        "GET /api/v1/guard/profile - Get my guard account profile",
+        "PATCH /api/v1/guard/profile - Update my guard account profile",
+        "PUT /api/v1/guard/notification-preferences - Manage my guard notification preferences",
         "GET /api/v1/guard/dashboard - Guard dashboard",
         "GET /api/v1/guard/gate - My assigned gate",
         "GET /api/v1/guard/flats/lookup - Find a destination flat (label only)",
-        "POST /api/v1/guard/visitors - Register a walk-in visitor and request resident approval",
         "GET /api/v1/guard/visitors - Search visitor records",
+        "POST /api/v1/guard/visitors - Register a walk-in visitor and request resident approval",
         "GET /api/v1/guard/visitors/pending - Visitors pending approval",
         "GET /api/v1/guard/visitors/active - Visitors currently inside",
         "GET /api/v1/guard/visitors/expected - Expected (pre-approved) visitors",
@@ -64,8 +69,8 @@
         "POST /api/v1/guard/visitors/{id}/entry - Record visitor entry",
         "POST /api/v1/guard/visitors/{id}/exit - Record visitor exit",
         "POST /api/v1/guard/visitors/{id}/deny - Reject unauthorized entry",
-        "POST /api/v1/guard/deliveries - Register delivery personnel and notify the resident",
         "GET /api/v1/guard/deliveries - Delivery log",
+        "POST /api/v1/guard/deliveries - Register delivery personnel and notify the resident",
         "POST /api/v1/guard/deliveries/{id}/request-approval - Re-contact the resident for delivery approval",
         "POST /api/v1/guard/deliveries/{id}/entry - Record delivery entry",
         "POST /api/v1/guard/deliveries/{id}/exit - Record delivery exit",
@@ -73,23 +78,42 @@
         "POST /api/v1/guard/deliveries/{id}/handover - Hand over a parcel after verifying the resident's OTP",
         "POST /api/v1/guard/domestic-help/lookup - Verify a domestic worker by entry code",
         "POST /api/v1/guard/domestic-help/check-in - Check in a domestic worker and notify assigned flats",
-        "POST /api/v1/guard/domestic-help/attendance - Mark a maid present for the society day using her six-digit code",
+        "GET /api/v1/guard/domestic-help/maids - List maids available for attendance",
+        "POST /api/v1/guard/domestic-help/maids - Add a maid to the society roster",
+        "GET /api/v1/guard/domestic-help/maid-properties - List property labels for maid assignments",
+        "PATCH /api/v1/guard/domestic-help/maids/{id}/properties - Add or remove a maid’s property assignments",
+        "PUT /api/v1/guard/domestic-help/maids/{id}/attendance - Mark a maid present on a selected society date",
         "POST /api/v1/guard/domestic-help/check-out - Check out a domestic worker",
         "GET /api/v1/guard/domestic-help/expected - Verified domestic workers for today's roster",
         "POST /api/v1/guard/domestic-help/unauthorized-report - Report an unauthorized domestic-help visit",
-        "POST /api/v1/guard/alerts - Trigger an emergency alert",
         "GET /api/v1/guard/alerts - Active emergency and panic alerts",
+        "POST /api/v1/guard/alerts - Trigger an emergency alert",
         "PATCH /api/v1/guard/alerts/{id} - Acknowledge or resolve an alert",
-        "POST /api/v1/guard/incidents - Report a suspicious activity or security incident",
         "GET /api/v1/guard/incidents - My reported security incidents",
+        "POST /api/v1/guard/incidents - Report a suspicious activity or security incident",
         "GET /api/v1/guard/lost-found - Browse the society lost-and-found register",
         "POST /api/v1/guard/lost-found - Report a lost or found item",
         "GET /api/v1/guard/emergency-contacts - Society emergency contacts and instructions",
-        "GET /api/v1/guard/profile - Get my guard account profile",
-        "PATCH /api/v1/guard/profile - Update my guard account profile",
-        "PUT /api/v1/guard/notification-preferences - Manage my guard notification preferences",
         "GET /api/v1/guard/society-info - Society information and destination units for the gate",
         "GET /api/v1/guard/helpdesk - Helpdesk contacts of my society"
+      ]
+    },
+    "In-app Calls": {
+      "description": "App-to-app audio calls between residents, guards and society admins of the same society. REST starts/answers/ends calls and Socket.IO relays WebRTC signaling (emit call:signal {callId,type:offer|answer|candidate,data}); events call:incoming, call:accepted, call:rejected, call:cancelled, call:ended, call:missed, call:signal. Audio is peer-to-peer WebRTC (STUN/TURN from /calls/ice-servers), not Socket.IO.",
+      "count": 12,
+      "routes": [
+        "GET /api/v1/calls/ice-servers - STUN/TURN servers for WebRTC (time-limited credentials)",
+        "GET /api/v1/calls/contacts - People I can call, according to my role and society",
+        "GET /api/v1/calls/active - My ringing or ongoing call (null when none)",
+        "GET /api/v1/calls/history - My call history",
+        "POST /api/v1/calls - Start a call",
+        "GET /api/v1/calls/{id} - Call status",
+        "GET /api/v1/calls/{id}/signals - Call status plus the other person's signals after seq",
+        "POST /api/v1/calls/{id}/signals - Send WebRTC signals (offer / answer / ICE candidates) to the other person",
+        "POST /api/v1/calls/{id}/accept - Accept an incoming call",
+        "POST /api/v1/calls/{id}/reject - Reject an incoming call",
+        "POST /api/v1/calls/{id}/cancel - Cancel my outgoing call while it rings",
+        "POST /api/v1/calls/{id}/end - End a call"
       ]
     },
     "Notifications": {
@@ -119,7 +143,7 @@
     },
     "Resident - Community": {
       "description": "Announcements, posts, polls, elections, in-app chat and the resident directory",
-      "count": 22,
+      "count": 24,
       "routes": [
         "GET /api/v1/user/chat/conversations - My conversations",
         "POST /api/v1/user/chat/conversations - Start (or reopen) a conversation with a neighbour",
@@ -129,14 +153,16 @@
         "GET /api/v1/user/notices - Society announcements, circulars and events for my flats",
         "GET /api/v1/user/notices/{id} - Get notice",
         "GET /api/v1/user/directory - Resident directory (name and flat only)",
-        "GET /api/v1/user/community/posts - Community feed (approved posts only)",
+        "GET /api/v1/user/community/posts - Community feed: approved posts from every resident of my society",
         "POST /api/v1/user/community/posts - Create a community post draft",
-        "GET /api/v1/user/community/posts/mine - My posts in every status",
+        "GET /api/v1/user/community/posts/mine - My post history in every status",
+        "GET /api/v1/user/community/posts/{id} - One community post (approved, or my own)",
         "PATCH /api/v1/user/community/posts/{id} - Edit my draft post",
+        "POST /api/v1/user/community/posts/{id}/view - Record that I viewed a post",
         "POST /api/v1/user/community/posts/{id}/submit - Submit post for approval",
         "POST /api/v1/user/community/posts/{id}/withdraw - Withdraw post to draft",
         "GET /api/v1/user/community/posts/{id}/comments - Comments on a post",
-        "POST /api/v1/user/community/posts/{id}/comments - Comment on a post",
+        "POST /api/v1/user/community/posts/{id}/comments - Comment on a post, or reply to a comment (parentId)",
         "PUT /api/v1/user/community/posts/{id}/like - Like a post",
         "DELETE /api/v1/user/community/posts/{id}/like - Remove like",
         "GET /api/v1/user/polls - Polls, surveys and elections open to me",
@@ -162,13 +188,13 @@
       "routes": [
         "GET /api/v1/user/domestic-help - My domestic help",
         "POST /api/v1/user/domestic-help - Register a domestic worker",
-        "POST /api/v1/user/domestic-help/maids - Register a maid with a photo and generate her attendance code",
+        "POST /api/v1/user/domestic-help/maids - Register a maid with a photo for the guard roster",
         "GET /api/v1/user/domestic-help/directory - Search verified maids, drivers, cooks and cleaners",
         "POST /api/v1/user/domestic-help/{id}/hire - Add a verified helper to my flat",
         "POST /api/v1/user/domestic-help/{id}/release - Remove a helper from my flat",
         "GET /api/v1/user/domestic-help/{id}/attendance - Attendance history (gate entries and my flat marks)",
-        "GET /api/v1/user/domestic-help/{id}/attendance/calendar - Daily maid gate attendance for a date range or the current month",
         "PUT /api/v1/user/domestic-help/{id}/attendance - Mark daily attendance for my flat",
+        "GET /api/v1/user/domestic-help/{id}/attendance/calendar - Daily maid gate attendance for a date range or the current month",
         "GET /api/v1/user/domestic-help/{id}/payments - Payment and advance history",
         "POST /api/v1/user/domestic-help/{id}/payments - Record a salary, advance or bonus payment",
         "POST /api/v1/user/domestic-help/{id}/reviews - Rate a domestic helper",
@@ -179,8 +205,10 @@
     },
     "Resident - Emergency & Safety": {
       "description": "Panic button, emergency contacts, incident reporting and lost & found",
-      "count": 13,
+      "count": 15,
       "routes": [
+        "POST /api/v1/user/emergency/alarm - Raise an emergency alarm (one tap + \"Are you sure?\")",
+        "POST /api/v1/user/emergency/staff-messages - Send an emergency message to the guards or the society admins",
         "POST /api/v1/user/emergency/panic - Trigger the emergency panic button",
         "GET /api/v1/user/emergency/alerts - My emergency alerts",
         "GET /api/v1/user/emergency/incidents - My reported incidents",
@@ -196,6 +224,15 @@
         "DELETE /api/v1/user/emergency/personal-contacts/{id} - Delete personal emergency contact"
       ]
     },
+    "Resident - Gate approval actions": {
+      "description": "One-tap Approve / Reject for visitor and delivery requests, called by the resident app's native floating card, lock-screen screen and notification buttons. No login token: each request carries the signed fields (type, id, u, exp, sig) delivered in that resident's approval push (kind VISITOR_APPROVAL / DELIVERY_APPROVAL). Socket events for the in-app card: gate:approval-request, gate:approval-resolved.",
+      "count": 3,
+      "routes": [
+        "POST /api/v1/gate-actions/respond [public] - Approve, reject or leave-at-gate from the approval card (signed link)",
+        "POST /api/v1/gate-actions/test - Send a test approval alert to my own devices",
+        "GET /api/v1/gate-actions/photo [public] - Visitor / delivery photo for the approval card (signed link)"
+      ]
+    },
     "Resident - Helpdesk": {
       "description": "Raise and track complaints, chat with assigned staff, reopen and rate service quality",
       "count": 6,
@@ -206,6 +243,14 @@
         "POST /api/v1/user/complaints/{id}/comments - Communicate with the assigned staff",
         "POST /api/v1/user/complaints/{id}/reopen - Reopen a resolved complaint (within 7 days)",
         "POST /api/v1/user/complaints/{id}/rate - Rate service quality"
+      ]
+    },
+    "Resident - Helpdesk Directory": {
+      "description": "Service providers published by my society admin",
+      "count": 2,
+      "routes": [
+        "GET /api/v1/user/helpdesk/categories - Categories that have visible contacts",
+        "GET /api/v1/user/helpdesk - Plumbers, mechanics, doctors and other contacts for my society"
       ]
     },
     "Resident - Marketplace": {
@@ -244,15 +289,16 @@
     },
     "Resident - Profile & Membership": {
       "description": "Profile, notification preferences, society membership requests, family and move requests",
-      "count": 16,
+      "count": 17,
       "routes": [
         "GET /api/v1/user/profile - Get my profile",
         "PATCH /api/v1/user/profile - Update my profile",
         "PUT /api/v1/user/notification-preferences - Manage notification preferences",
         "GET /api/v1/user/society-requests - View my membership requests and approval status",
-        "POST /api/v1/user/society-requests - Request society membership for a flat",
+        "POST /api/v1/user/society-requests - Request access to a property (flat / house) as owner or tenant",
         "POST /api/v1/user/society-requests/{id}/documents - Attach a verification document to a pending request",
         "DELETE /api/v1/user/society-requests/{id} - Cancel a pending request",
+        "GET /api/v1/user/tenants - Tenants of the flats I own",
         "GET /api/v1/user/family - List family members",
         "POST /api/v1/user/family - Create family member",
         "GET /api/v1/user/family/{id} - Get family member by id",
@@ -286,6 +332,31 @@
         "PATCH /api/v1/user/property/inquiries/{id} - Update inquiry status"
       ]
     },
+    "Resident - Property directory": {
+      "description": "Browse countries, cities, societies, towers and flats to request access to a property",
+      "count": 5,
+      "routes": [
+        "GET /api/v1/auth/societies/directory/countries - Countries with active societies",
+        "GET /api/v1/auth/societies/directory/cities - Cities of a country with active societies",
+        "GET /api/v1/auth/societies/directory/societies - Societies / properties in a city (searchable)",
+        "GET /api/v1/auth/societies/directory/societies/{id}/towers - Towers of a society (empty for single-family / no-tower properties)",
+        "GET /api/v1/auth/societies/directory/societies/{id}/flats - Flats / units of a society, optionally of one tower"
+      ]
+    },
+    "Resident - Society Info": {
+      "description": "",
+      "count": 1,
+      "routes": [
+        "GET /api/v1/user/society-info - Floor plan / property details and hospitals of my society"
+      ]
+    },
+    "Resident - Society office": {
+      "description": "Contact the society administration and gate security of my active society",
+      "count": 1,
+      "routes": [
+        "GET /api/v1/user/society-office - Society admins and gate guards I can call in the app"
+      ]
+    },
     "Resident - Vehicles & Parking": {
       "description": "Register vehicles, request parking and view parking details",
       "count": 9,
@@ -303,11 +374,14 @@
     },
     "Resident - Visitors": {
       "description": "Pre-approve guests, share QR/OTP passes, approve entries and deliveries, leave-at-gate",
-      "count": 9,
+      "count": 12,
       "routes": [
         "GET /api/v1/user/visitors/invitations - List my invitations",
         "POST /api/v1/user/visitors/invitations - Pre-approve a guest and generate a pass",
         "DELETE /api/v1/user/visitors/invitations/{id} - Cancel an invitation",
+        "GET /api/v1/user/visitors/gate-passes - My gate passes",
+        "POST /api/v1/user/visitors/gate-passes - Create (or reuse) a 30-day gate pass",
+        "DELETE /api/v1/user/visitors/gate-passes/{id} - Revoke a gate pass",
         "GET /api/v1/user/visitors - Visitor history for my flats",
         "GET /api/v1/user/visitors/pending - Visitors awaiting my approval",
         "POST /api/v1/user/visitors/{id}/respond - Approve or reject a visitor at the gate",
@@ -317,16 +391,11 @@
       ]
     },
     "Society Admin - Administrators": {
-      "description": "Manage administrators of the current society and their sub-roles",
-      "count": 7,
+      "description": "Administrators of the current society (read-only; the Super Admin manages them)",
+      "count": 2,
       "routes": [
         "GET /api/v1/admin/admins - List administrators",
-        "POST /api/v1/admin/admins - Create administrator",
-        "GET /api/v1/admin/admins/{id} - Get administrator",
-        "PATCH /api/v1/admin/admins/{id} - Update role, designation or status",
-        "DELETE /api/v1/admin/admins/{id} - Remove administrator",
-        "PUT /api/v1/admin/admins/{id}/permissions - Assign or revoke individual permissions",
-        "POST /api/v1/admin/admins/{id}/reset-access - Reset access (temporary password, revoke sessions)"
+        "GET /api/v1/admin/admins/{id} - Get administrator"
       ]
     },
     "Society Admin - Amenities": {
@@ -348,7 +417,7 @@
     },
     "Society Admin - Communication": {
       "description": "Notice board, emergency announcements, polls, surveys, elections and community post moderation",
-      "count": 16,
+      "count": 18,
       "routes": [
         "GET /api/v1/admin/notices - List notices",
         "POST /api/v1/admin/notices - Create notice",
@@ -365,6 +434,8 @@
         "POST /api/v1/admin/polls/{id}/activate - Open a poll, survey or election for voting",
         "POST /api/v1/admin/polls/{id}/close - Close voting",
         "GET /api/v1/admin/polls/{id}/results - Aggregated poll / election results",
+        "GET /api/v1/admin/community-posts/{id} - Full community post with author details (for review)",
+        "POST /api/v1/admin/community-posts/{id}/remove - Take a community post out of the feed",
         "GET /api/v1/admin/community-posts - Community posts in every status (moderation view)"
       ]
     },
@@ -419,12 +490,25 @@
         "GET /api/v1/admin/complaints/{id}/assignments - Assignment history"
       ]
     },
+    "Society Admin - Helpdesk Directory": {
+      "description": "Outside service providers (plumber, electrician, mechanic, doctor, ...) shown to residents and guards. They do not log in; residents just call them.",
+      "count": 6,
+      "routes": [
+        "GET /api/v1/admin/helpdesk/categories - Standard and custom helpdesk categories with counts",
+        "GET /api/v1/admin/helpdesk - List helpdesk contacts",
+        "POST /api/v1/admin/helpdesk - Create helpdesk contact",
+        "GET /api/v1/admin/helpdesk/{id} - Get helpdesk contact by id",
+        "PATCH /api/v1/admin/helpdesk/{id} - Update helpdesk contact",
+        "DELETE /api/v1/admin/helpdesk/{id} - Delete helpdesk contact"
+      ]
+    },
     "Society Admin - Marketplace": {
       "description": "Moderate resident listings, manage categories and expiry. Approval decisions go through the reusable /approvals workflow.",
-      "count": 15,
+      "count": 17,
       "routes": [
         "GET /api/v1/admin/marketplace/listings - List all listings (any status)",
         "GET /api/v1/admin/marketplace/listings/reports - Reports filed against listings",
+        "POST /api/v1/admin/marketplace/listings/reports/{id}/resolve - Dismiss a report or remove its listing",
         "GET /api/v1/admin/marketplace/listings/{id} - Get listing with moderation fields",
         "PATCH /api/v1/admin/marketplace/listings/{id} - Edit inappropriate content",
         "DELETE /api/v1/admin/marketplace/listings/{id} - Remove listing from circulation",
@@ -435,9 +519,19 @@
         "DELETE /api/v1/admin/marketplace/categories/{id} - Delete category",
         "GET /api/v1/admin/property/listings - List all propertys (any status)",
         "GET /api/v1/admin/property/listings/reports - Reports filed against propertys",
+        "POST /api/v1/admin/property/listings/reports/{id}/resolve - Dismiss a report or remove its listing",
         "GET /api/v1/admin/property/listings/{id} - Get property with moderation fields",
         "PATCH /api/v1/admin/property/listings/{id} - Edit inappropriate content",
         "DELETE /api/v1/admin/property/listings/{id} - Remove listing from circulation"
+      ]
+    },
+    "Society Admin - Platform": {
+      "description": "Society-level authentication monitoring: login activity, failed logins and auth errors, always filtered by the admin's societyId. Raw server logs and infrastructure health are not exposed.",
+      "count": 3,
+      "routes": [
+        "GET /api/v1/admin/platform/summary - Authentication overview for my society",
+        "GET /api/v1/admin/platform/login-activity - Successful and failed logins of my society's users",
+        "GET /api/v1/admin/platform/auth-events - Authentication / authorisation errors (401, 403, 429) in my society"
       ]
     },
     "Society Admin - Reports & Audit": {
@@ -478,12 +572,15 @@
     },
     "Society Admin - Security & Visitors": {
       "description": "Visitor logs, deliveries, overstay alerts, temporary passes and visitor policy",
-      "count": 15,
+      "count": 18,
       "routes": [
+        "GET /api/v1/admin/security/lost-found - List society lost and found records",
         "GET /api/v1/admin/security/alerts - Review security and emergency alerts",
         "PATCH /api/v1/admin/security/alerts/{id} - Acknowledge or resolve an alert",
+        "GET /api/v1/admin/security/staff-messages - Emergency messages residents sent to admins / guards",
         "GET /api/v1/admin/security/incidents - Security incidents",
         "PATCH /api/v1/admin/security/incidents/{id} - Update incident status",
+        "GET /api/v1/admin/security/contacts/categories - Emergency contact categories (standard + custom in use) with counts",
         "GET /api/v1/admin/security/contacts - List emergency contacts",
         "POST /api/v1/admin/security/contacts - Create emergency contact",
         "GET /api/v1/admin/security/contacts/{id} - Get emergency contact by id",
@@ -492,7 +589,7 @@
         "GET /api/v1/admin/visitors - Visitor entry and exit records",
         "GET /api/v1/admin/visitors/active - Visitors currently inside",
         "GET /api/v1/admin/visitors/emergency-entries - Emergency entry records",
-        "GET /api/v1/admin/visitors/passes - Temporary access passes (invitations)",
+        "GET /api/v1/admin/visitors/passes - Temporary access passes and 30-day gate passes",
         "GET /api/v1/admin/deliveries - Delivery personnel and parcel records",
         "GET /api/v1/admin/flats/{id}/visitor-summary - Visitor counts for a flat"
       ]
@@ -509,32 +606,19 @@
       ]
     },
     "Society Admin - Society Setup": {
-      "description": "Society profile, rules, visitor policy, towers, blocks, floors, flats and gates",
-      "count": 28,
+      "description": "Operating settings and gates; the society profile and its towers, blocks, floors and flats are read-only (owned by the Super Admin)",
+      "count": 15,
       "routes": [
         "GET /api/v1/admin/society - Get my society configuration",
-        "PATCH /api/v1/admin/society - Update society details, rules, hours, holidays, policies and module toggles",
-        "POST /api/v1/admin/flats/bulk - Bulk-generate flats for a tower",
+        "PATCH /api/v1/admin/society - Update operating settings: rules, hours, holidays, visitor policy, finance and module toggles",
         "GET /api/v1/admin/blocks - List blocks",
-        "POST /api/v1/admin/blocks - Create block",
         "GET /api/v1/admin/blocks/{id} - Get block by id",
-        "PATCH /api/v1/admin/blocks/{id} - Update block",
-        "DELETE /api/v1/admin/blocks/{id} - Delete block",
         "GET /api/v1/admin/towers - List towers",
-        "POST /api/v1/admin/towers - Create tower",
         "GET /api/v1/admin/towers/{id} - Get tower by id",
-        "PATCH /api/v1/admin/towers/{id} - Update tower",
-        "DELETE /api/v1/admin/towers/{id} - Delete tower",
         "GET /api/v1/admin/floors - List floors",
-        "POST /api/v1/admin/floors - Create floor",
         "GET /api/v1/admin/floors/{id} - Get floor by id",
-        "PATCH /api/v1/admin/floors/{id} - Update floor",
-        "DELETE /api/v1/admin/floors/{id} - Delete floor",
         "GET /api/v1/admin/flats - List flats",
-        "POST /api/v1/admin/flats - Create flat",
         "GET /api/v1/admin/flats/{id} - Get flat by id",
-        "PATCH /api/v1/admin/flats/{id} - Update flat",
-        "DELETE /api/v1/admin/flats/{id} - Delete flat",
         "GET /api/v1/admin/gates - List gates",
         "POST /api/v1/admin/gates - Create gate",
         "GET /api/v1/admin/gates/{id} - Get gate by id",
@@ -544,8 +628,12 @@
     },
     "Society Admin - Staff & Vendors": {
       "description": "Domestic help verification, staff, vendors, service providers, attendance and contracts",
-      "count": 34,
+      "count": 33,
       "routes": [
+        "GET /api/v1/admin/domestic-help/maids - List the society maid roster",
+        "POST /api/v1/admin/domestic-help/maids - Add a maid to the society roster",
+        "GET /api/v1/admin/domestic-help/maid-properties - List property labels for maid assignments",
+        "PATCH /api/v1/admin/domestic-help/maids/{id} - Update a maid profile, property assignments or roster status",
         "GET /api/v1/admin/domestic-help - List all domestic help in the society",
         "POST /api/v1/admin/domestic-help/{id}/review - Verify, reject or suspend a domestic worker",
         "GET /api/v1/admin/service-providers - List service providers",
@@ -563,12 +651,7 @@
         "PUT /api/v1/admin/staff/{id}/attendance - Record staff attendance for a date",
         "GET /api/v1/admin/staff/{id}/performance - Staff performance: attendance, tasks and complaint resolution",
         "GET /api/v1/admin/vendors - List vendors",
-        "POST /api/v1/admin/vendors - Create vendor",
         "GET /api/v1/admin/vendors/{id} - Get vendor by id",
-        "PATCH /api/v1/admin/vendors/{id} - Update vendor",
-        "DELETE /api/v1/admin/vendors/{id} - Delete vendor",
-        "POST /api/v1/admin/vendors/{id}/contracts - Add a vendor contract",
-        "DELETE /api/v1/admin/vendors/{id}/contracts/{contractId} - Remove a vendor contract",
         "GET /api/v1/admin/tasks - List tasks",
         "POST /api/v1/admin/tasks - Create task",
         "GET /api/v1/admin/tasks/{id} - Get task by id",
@@ -677,19 +760,35 @@
     },
     "Super Admin - Societies": {
       "description": "Platform-level society lifecycle, entitlements, subscription plans and audited impersonation",
-      "count": 11,
+      "count": 13,
       "routes": [
         "GET /api/v1/super-admin/societies - List societies",
         "POST /api/v1/super-admin/societies - Create society with its primary administrator",
         "GET /api/v1/super-admin/societies/{id} - Get society details",
         "PATCH /api/v1/super-admin/societies/{id} - Update society",
         "DELETE /api/v1/super-admin/societies/{id} - Delete society (soft)",
-        "POST /api/v1/super-admin/societies/{id}/activate - Activate or approve a society",
+        "GET /api/v1/super-admin/societies/{id}/administration - Administration details of a society",
+        "PUT /api/v1/super-admin/societies/{id}/property-info - Set floor plan / property details and hospitals (Super Admin only)",
+        "POST /api/v1/super-admin/societies/{id}/activate - Activate a society",
         "POST /api/v1/super-admin/societies/{id}/deactivate - Deactivate a society",
         "PUT /api/v1/super-admin/societies/{id}/features - Set module entitlements",
         "PUT /api/v1/super-admin/societies/{id}/plan - Assign subscription plan",
         "POST /api/v1/super-admin/societies/{id}/impersonate - Start audited impersonation of a society admin dashboard",
         "POST /api/v1/super-admin/impersonations/{id}/end - End an impersonation session"
+      ]
+    },
+    "Super Admin - Society vendors & roles": {
+      "description": "Vendors of a society and the roles available to its administrators. Only the Super Admin can add or change vendors.",
+      "count": 8,
+      "routes": [
+        "GET /api/v1/super-admin/societies/{societyId}/roles - Roles of a society",
+        "GET /api/v1/super-admin/societies/{societyId}/vendors - List vendors of a society",
+        "POST /api/v1/super-admin/societies/{societyId}/vendors - Add a vendor to a society",
+        "GET /api/v1/super-admin/societies/{societyId}/vendors/{id} - Get a vendor",
+        "PATCH /api/v1/super-admin/societies/{societyId}/vendors/{id} - Update a vendor",
+        "DELETE /api/v1/super-admin/societies/{societyId}/vendors/{id} - Delete a vendor (soft)",
+        "POST /api/v1/super-admin/societies/{societyId}/vendors/{id}/contracts - Add a vendor contract",
+        "DELETE /api/v1/super-admin/societies/{societyId}/vendors/{id}/contracts/{contractId} - Remove a vendor contract"
       ]
     },
     "Super Admin - Support": {

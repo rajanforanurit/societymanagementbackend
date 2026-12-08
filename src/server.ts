@@ -8,10 +8,12 @@ import { syncSystemRoles } from './modules/roles/roles.sync';
 import { callService } from './modules/calls/call.service';
 import { cloudflareConfigured, iceServers } from './modules/calls/ice.service';
 import { publicPushStatus } from './modules/notifications/push.service';
+import { prepareDomesticHelpIndexes } from './modules/domestic-help/domestic.indexes';
 import { initSocket } from './realtime/socket';
 
 async function main() {
   await connectDatabase();
+  await prepareDomesticHelpIndexes();
   await syncSystemRoles().catch((e) => logger.error('role_sync_failed', { error: String(e) }));
   const app = createApp();
   const server = http.createServer(app);

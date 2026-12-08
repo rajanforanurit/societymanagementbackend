@@ -1,8 +1,9 @@
-import { Model } from 'mongoose';
+import { ClientSession, Model } from 'mongoose';
 import { ApprovalEntityType, ApprovalStatus } from '../../common/constants/enums';
 import { ApiError } from '../../common/utils/apiError';
 import { addDays } from '../../common/utils/dates';
 import { applyListFilters, paginate } from '../../common/utils/pagination';
+import { withTransaction } from '../../common/utils/transaction';
 import { applyTransition, listingAutoPublish, registerWorkflowEntity, VISIBLE_STATUSES } from '../approvals/approval.service';
 import { notifyAdmins } from '../notifications/notify.service';
 import { Flat, Society } from '../society/society.model';
@@ -139,11 +140,12 @@ export const createListingService = (c: ListingConfig) => {
       if (!doc) throw ApiError.notFound(`${c.label} not found`);
       return doc;
     },
-    async adminDelete(societyId: string, userId: string, id: string) {
-      const doc: any = await c.model.findOne({ _id: id, societyId });
+    async adminDelete(societyId: string, userId: string, id: string, session?: ClientSession) {
+      const doc: any = await c.model.findOne({ _id: id, societyId }).session(session ?? null);
       if (!doc) throw ApiError.notFound(`${c.label} not found`);
-      if (doc.status !== 'REMOVED') await applyTransition(c.entityType, id, 'REMOVED', { userId, role: 'SOCIETY_ADMIN', societyId }, {}).catch(async () => {
-        await c.model.updateOne({ _id: id, societyId }, { $set: { status: 'REMOVED' } });
+      if (doc.status !== 'REMOVED') await applyTransition(c.entityType, id, 'REMOVED', { userId, role: 'SOCIETY_ADMIN', societyId }, {}, session).catch(async (error: unknown) => {
+        if (session && !(error instanceof ApiError && error.code === 'INVALID_TRANSITION')) throw error;
+        await c.model.updateOne({ _id: id, societyId }, { $set: { status: 'REMOVED' } }, { session });
       });
     },
     async expireDue() {
@@ -154,6 +156,20 @@ export const createListingService = (c: ListingConfig) => {
       const f: Record<string, unknown> = { societyId, listingModel: c.modelName };
       if (q.status) f.status = q.status;
       return paginate(ListingReport, f, q, { sortable: ['createdAt'] });
+    },
+    async resolveReport(societyId: string, userId: string, id: string, decision: 'DISMISSED' | 'REMOVED') {
+      const scope = { _id: id, societyId, listingModel: c.modelName };
+      const status = decision === 'REMOVED' ? 'REVIEWED' : 'DISMISSED';
+      return withTransaction(async (session) => {
+        const report = await ListingReport.findOne(scope).session(session ?? null);
+        if (!report) throw ApiError.notFound('Report not found');
+        if (report.status === status) return report;
+        if (report.status !== 'OPEN') throw ApiError.conflict('This report has already been resolved', 'REPORT_RESOLVED');
+        if (decision === 'REMOVED') await svc.adminDelete(societyId, userId, String(report.listingId), session);
+        const updated = await ListingReport.findOneAndUpdate({ ...scope, status: 'OPEN' }, { $set: { status, reviewedBy: userId } }, { new: true, session });
+        if (!updated) throw ApiError.conflict('This report has already been resolved', 'REPORT_RESOLVED');
+        return updated;
+      });
     },
   };
   return svc;

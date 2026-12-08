@@ -13,7 +13,7 @@ import { assetService, staffExtra as x, staffService, taskService, vendorService
 const sid = (r: Request) => r.auth.societyId!;
 export const staffAdminRouter = new ModuleRouter('/api/v1/admin', { tag: 'Society Admin - Staff & Vendors', roles: [UserType.SOCIETY_ADMIN], societyScoped: true });
 
-crudRoutes(staffAdminRouter, { path: '/staff', name: 'Staff member', plural: 'Staff', controller: crudController(staffService, { label: 'Staff member', prepare: (_r, b) => x.normalize(b) }), create: s.staffBody, query: s.staffQuery, item: s.staffItem, read: [P.STAFF_MANAGE], write: [P.STAFF_MANAGE], feature: 'staff' });
+crudRoutes(staffAdminRouter, { path: '/staff', name: 'Staff member', plural: 'Staff', controller: crudController(staffService, { label: 'Staff member', prepare: (_r, b) => x.normalize(b) }), create: s.staffBody, update: s.staffUpdateBody, query: s.staffQuery, item: s.staffItem, read: [P.STAFF_MANAGE], write: [P.STAFF_MANAGE], feature: 'staff' });
 const sm = [P.STAFF_MANAGE];
 staffAdminRouter
   .add({ method: 'post', path: '/staff/:id/verify-documents', summary: 'Verify staff documents', permissions: sm, feature: 'staff', params: idParam, body: s.verifyDocsBody, response: s.staffItem, status: 200, handler: async (req: Request, res: Response) => ok(res, await x.verifyDocs(sid(req), req.auth.userId, req.valid.params.id, req.valid.body), 'Documents updated') })
