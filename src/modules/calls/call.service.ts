@@ -26,6 +26,9 @@ const ALLOWED: Record<Role, Role[]> = {
   SOCIETY_ADMIN: ['RESIDENT', 'GUARD'],
 };
 const MAX_CALL_MS = 2 * 3600 * 1000;
+/** Signals one call may store (an audio call needs an offer, an answer and ~10-40 candidates). */
+const MAX_SIGNALS = 400;
+const MAX_SIGNAL_CHARS = 32000;
 const ringMs = () => env.CALL_RING_SECONDS * 1000;
 const ids = (c: any) => [String(c.callerId), String(c.calleeId)];
 
@@ -166,7 +169,7 @@ export const callService = {
     }
     const set: Record<string, unknown> = { status: to };
     if (to === 'ACCEPTED') set.answeredAt = new Date();
-    else Object.assign(set, { endedAt: new Date(), endedBy: c.userId, endReason: to.toLowerCase() });
+    else Object.assign(set, { endedAt: new Date(), endedBy: c.userId, endReason: to.toLowerCase(), signals: [] });
     const updated: any = await Call.findOneAndUpdate({ _id: id, societyId: c.societyId, status: from }, { $set: set }, { new: true });
     if (!updated) return callService.load(c, id);
     const evt = { ACCEPTED: 'call:accepted', REJECTED: 'call:rejected', CANCELLED: 'call:cancelled', ENDED: 'call:ended' }[to];
@@ -175,7 +178,7 @@ export const callService = {
   },
 
   async expireOne(id: string) {
-    const call: any = await Call.findOneAndUpdate({ _id: id, status: 'RINGING', createdAt: { $lt: new Date(Date.now() - ringMs()) } }, { $set: { status: 'MISSED', endedAt: new Date(), endReason: 'no_answer' } }, { new: true }).setOptions({ skipTenantCheck: true });
+    const call: any = await Call.findOneAndUpdate({ _id: id, status: 'RINGING', createdAt: { $lt: new Date(Date.now() - ringMs()) } }, { $set: { status: 'MISSED', endedAt: new Date(), endReason: 'no_answer', signals: [] } }, { new: true }).setOptions({ skipTenantCheck: true });
     if (!call) return;
     ids(call).forEach((uid) => realtime.toUser(uid, 'call:missed', { callId: id, status: 'MISSED' }));
     await notifyUsers({ societyId: String(call.societyId), userIds: [call.calleeId], type: NotificationType.CALL, title: 'Missed call', body: `${call.callerName ?? 'Someone'} called you`, data: { callId: id, kind: 'missed_call', route: 'calls' } });
@@ -184,7 +187,7 @@ export const callService = {
   async sweep() {
     const ringing: any[] = await Call.find({ status: 'RINGING', createdAt: { $lt: new Date(Date.now() - ringMs()) } }).setOptions({ skipTenantCheck: true }).select('_id').limit(200);
     for (const r of ringing) await callService.expireOne(String(r._id));
-    await Call.updateMany({ status: 'ACCEPTED', answeredAt: { $lt: new Date(Date.now() - MAX_CALL_MS) } }, { $set: { status: 'ENDED', endedAt: new Date(), endReason: 'timeout' } }).setOptions({ skipTenantCheck: true });
+    await Call.updateMany({ status: 'ACCEPTED', answeredAt: { $lt: new Date(Date.now() - MAX_CALL_MS) } }, { $set: { status: 'ENDED', endedAt: new Date(), endReason: 'timeout', signals: [] } }).setOptions({ skipTenantCheck: true });
   },
 
   async history(c: { societyId: string; userId: string }, q: any) {
@@ -193,13 +196,48 @@ export const callService = {
     return paginate(Call, applyListFilters(f, q), q, { sortable: ['createdAt'] });
   },
 
+  /**
+   * Stores one WebRTC signal on the call (numbered with seq) and pushes it to the other
+   * person over Socket.IO. The other phone also fetches it with GET /calls/:id/signals, so
+   * the call connects even when either socket is down or on another server instance.
+   */
   async relaySignal(c: { societyId: string; userId: string }, input: { callId: string; type: string; data: unknown }) {
-    const call: any = await Call.findOne({ _id: input.callId, societyId: c.societyId, status: { $in: ['RINGING', 'ACCEPTED'] }, $or: [{ callerId: c.userId }, { calleeId: c.userId }] }).select('callerId calleeId');
+    if (!['offer', 'answer', 'candidate'].includes(input.type)) return false;
+    if (JSON.stringify(input.data ?? null).length > MAX_SIGNAL_CHARS) return false;
+    const call: any = await Call.findOneAndUpdate(
+      { _id: input.callId, societyId: c.societyId, status: { $in: ['RINGING', 'ACCEPTED'] }, $or: [{ callerId: c.userId }, { calleeId: c.userId }], signalSeq: { $lt: MAX_SIGNALS } },
+      { $inc: { signalSeq: 1 } },
+      { new: true },
+    ).select('callerId calleeId signalSeq');
     if (!call) return false;
-    if (JSON.stringify(input.data ?? null).length > 16000) return false;
+    const seq = Number(call.signalSeq);
+    await Call.updateOne({ _id: call._id, societyId: c.societyId }, { $push: { signals: { seq, from: c.userId, kind: input.type, data: input.data, at: new Date() } } });
     const other = String(call.callerId) === c.userId ? String(call.calleeId) : String(call.callerId);
-    realtime.toUser(other, 'call:signal', { callId: input.callId, type: input.type, data: input.data, fromUserId: c.userId });
+    realtime.toUser(other, 'call:signal', { callId: input.callId, type: input.type, data: input.data, fromUserId: c.userId, seq });
     return true;
+  },
+
+  async sendSignals(c: { societyId: string; userId: string }, id: string, signals: { type: string; data: unknown }[]) {
+    let accepted = 0;
+    for (const sig of signals) {
+      if (await callService.relaySignal(c, { callId: id, type: sig.type, data: sig.data })) accepted++;
+    }
+    if (!accepted && signals.length) {
+      const call: any = await callService.load(c, id);
+      throw ApiError.conflict(`This call is ${String(call.status).toLowerCase()}`, 'CALL_NOT_ACTIVE');
+    }
+    return { accepted };
+  },
+
+  /** Call status and the other person's signals with seq greater than [after]. */
+  async signalsSince(c: { societyId: string; userId: string }, id: string, after: number) {
+    const call: any = await Call.findOne({ _id: id, societyId: c.societyId, $or: [{ callerId: c.userId }, { calleeId: c.userId }] }).select('+signals');
+    if (!call) throw ApiError.notFound('Call not found');
+    const signals = (call.signals ?? [])
+      .filter((x: any) => Number(x.seq) > after && String(x.from) !== c.userId)
+      .sort((x: any, y: any) => Number(x.seq) - Number(y.seq))
+      .map((x: any) => ({ seq: Number(x.seq), type: x.kind, data: x.data }));
+    return { status: call.status, endReason: call.endReason, signals };
   },
 };
 

@@ -1,3 +1,4 @@
+import { Schema } from 'mongoose';
 import { defineModel, makeSchema, ref, refReq } from '../../common/models/makeSchema';
 
 export const CALL_STATUSES = ['RINGING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'MISSED', 'ENDED'] as const;
@@ -19,6 +20,17 @@ export const Call = defineModel(
       endedAt: Date,
       endedBy: ref('User'),
       endReason: String,
+      /**
+       * WebRTC signaling log (offer / answer / ICE candidates), so a phone whose socket is
+       * down can still fetch them with GET /calls/:id/signals. Cleared when the call ends.
+       * (`kind`, not `type`: `type` is a reserved key in Mongoose schemas.)
+       */
+      signals: {
+        type: [new Schema({ seq: Number, from: String, kind: String, data: Schema.Types.Mixed, at: Date }, { _id: false })],
+        default: [],
+        select: false,
+      },
+      signalSeq: { type: Number, default: 0 },
     },
     { audited: false, indexes: [[{ societyId: 1, status: 1, createdAt: -1 }], [{ societyId: 1, callerId: 1, createdAt: -1 }], [{ societyId: 1, calleeId: 1, createdAt: -1 }]] },
   ),

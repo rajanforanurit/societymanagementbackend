@@ -7,6 +7,14 @@ export const startCallBody = z.object({ calleeId: objectId });
 export const contactsQuery = z.object({ role: z.enum(['RESIDENT', 'GUARD', 'SOCIETY_ADMIN']).optional(), search: z.string().trim().min(1).max(60).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
 export const historyQuery = listQuery.extend({ status: z.enum(CALL_STATUSES).optional() });
 export const signalBody = z.object({ callId: objectId, type: z.enum(['offer', 'answer', 'candidate']), data: z.any() });
+const signalIn = z.object({ type: z.enum(['offer', 'answer', 'candidate']), data: z.record(z.string(), z.any()) });
+export const sendSignalsBody = z.object({ signals: z.array(signalIn).min(1).max(50) });
+export const signalsQuery = z.object({ after: z.coerce.number().int().min(0).default(0) });
+export const signalsItem = z.object({
+  status: z.enum(CALL_STATUSES),
+  endReason: z.string().optional(),
+  signals: z.array(z.object({ seq: z.number().int(), type: z.enum(['offer', 'answer', 'candidate']), data: z.any() })),
+});
 
 export const contactItem = z.object({ userId: objectId, name: z.string(), role: z.enum(['RESIDENT', 'GUARD', 'SOCIETY_ADMIN']), label: z.string().optional() });
 export const callItem = entity({
