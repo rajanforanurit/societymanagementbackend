@@ -5,6 +5,7 @@ import { env } from './config/env';
 import { mountDocs } from './config/swagger';
 import { errorHandler, notFoundHandler, requestContext } from './middleware/error.middleware';
 import { globalLimiter } from './middleware/rateLimit.middleware';
+import { publicTurnStatus } from './modules/calls/ice.service';
 import { publicPushStatus } from './modules/notifications/push.service';
 import { allRouters } from './routes';
 
@@ -27,6 +28,8 @@ export function createApp(): Express {
         // Open this URL in a browser to see whether phones can get alerts outside the app.
         gateApprovals: 'v3',
         push: publicPushStatus(),
+        // In-app calls need a TURN relay to connect across most mobile networks (CGNAT).
+        calls: publicTurnStatus(),
       },
     }),
   );

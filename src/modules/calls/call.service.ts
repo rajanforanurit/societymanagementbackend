@@ -1,4 +1,3 @@
-import { createHmac } from 'crypto';
 import { NotificationType, ProfileStatus, ResidentStatus, UserType } from '../../common/constants/enums';
 import { ApiError } from '../../common/utils/apiError';
 import { escapeRegex, applyListFilters, paginate } from '../../common/utils/pagination';
@@ -30,18 +29,11 @@ const MAX_CALL_MS = 2 * 3600 * 1000;
 const ringMs = () => env.CALL_RING_SECONDS * 1000;
 const ids = (c: any) => [String(c.callerId), String(c.calleeId)];
 
-export function iceServers(userId: string) {
-  const split = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
-  const servers: { urls: string[]; username?: string; credential?: string }[] = [];
-  const stun = split(env.STUN_URLS);
-  if (stun.length) servers.push({ urls: stun });
-  const turn = split(env.TURN_URLS);
-  if (turn.length && env.TURN_SECRET) {
-    const username = `${Math.floor(Date.now() / 1000) + env.TURN_TTL_SECONDS}:${userId}`;
-    servers.push({ urls: turn, username, credential: createHmac('sha1', env.TURN_SECRET).update(username).digest('base64') });
-  }
-  return { iceServers: servers, ringSeconds: env.CALL_RING_SECONDS, expiresInSeconds: env.TURN_TTL_SECONDS };
-}
+// ICE servers (Cloudflare / coturn / static TURN) live in ice.service.ts.
+export { iceServers } from './ice.service';
+
+/** Android channel for incoming-call pushes; the apps create it with the ringtone sound. */
+export const CALL_CHANNEL = 'habito_calls_v1';
 
 async function membership(societyId: string, userId: string, role: Role): Promise<{ label?: string } | null> {
   if (role === 'GUARD') {
@@ -117,9 +109,40 @@ export const callService = {
     const call: any = await Call.create({ societyId: c.societyId, callerId: c.userId, calleeId, callerRole: c.role, calleeRole: callee.userType, callerName: me?.name, callerLabel: callerMember?.label, calleeName: callee.name, calleeLabel: calleeMember.label });
     const payload = { callId: String(call._id), callerId: c.userId, callerName: me?.name, callerRole: c.role, callerLabel: callerMember?.label, societyId: c.societyId, ringSeconds: env.CALL_RING_SECONDS };
     realtime.toUser(calleeId, 'call:incoming', payload);
-    await notifyUsers({ societyId: c.societyId, userIds: [calleeId], type: NotificationType.CALL, title: `Incoming call from ${me?.name ?? 'someone'}`, body: callerMember?.label ? `${c.role === 'RESIDENT' ? 'Flat' : c.role === 'GUARD' ? 'Gate' : ''} ${callerMember.label}`.trim() : 'Tap to answer', data: { ...payload, kind: 'incoming_call' } });
+    // Push so the phone rings when the app is in the background or closed. No inbox entry:
+    // a missed call gets one (expireOne); an answered call should not leave a notification.
+    await notifyUsers({
+      societyId: c.societyId,
+      userIds: [calleeId],
+      type: NotificationType.CALL,
+      title: `Incoming call from ${me?.name ?? 'someone'}`,
+      body: callerMember?.label ? `${c.role === 'RESIDENT' ? 'Flat' : c.role === 'GUARD' ? 'Gate' : ''} ${callerMember.label}`.trim() : 'Tap to answer',
+      data: { ...payload, kind: 'incoming_call', route: 'call' },
+      skipInbox: true,
+      push: { urgent: true, channelId: CALL_CHANNEL, ttlSeconds: env.CALL_RING_SECONDS },
+    });
     setTimeout(() => void callService.expireOne(String(call._id)), ringMs() + 1000).unref();
     return call;
+  },
+
+  /**
+   * My live call, if any: one ringing me (or rung by me) inside the ring window, or one in
+   * progress. The apps call this when they start or come back to the foreground, so an
+   * incoming call whose socket event was missed (app closed, phone asleep) still shows.
+   */
+  async active(c: { societyId: string; userId: string }) {
+    const now = Date.now();
+    const call: any = await Call.findOne({
+      societyId: c.societyId,
+      $and: [
+        { $or: [{ callerId: c.userId }, { calleeId: c.userId }] },
+        { $or: [{ status: 'RINGING', createdAt: { $gte: new Date(now - ringMs()) } }, { status: 'ACCEPTED', answeredAt: { $gte: new Date(now - MAX_CALL_MS) } }] },
+      ],
+    }).sort({ createdAt: -1 });
+    if (!call) return null;
+    const j = call.toJSON();
+    const ageMs = now - new Date(call.createdAt).getTime();
+    return { ...j, isCaller: String(call.callerId) === c.userId, ringSecondsLeft: Math.max(0, Math.round((ringMs() - ageMs) / 1000)) };
   },
 
   async load(c: { societyId: string; userId: string }, id: string) {
@@ -155,7 +178,7 @@ export const callService = {
     const call: any = await Call.findOneAndUpdate({ _id: id, status: 'RINGING', createdAt: { $lt: new Date(Date.now() - ringMs()) } }, { $set: { status: 'MISSED', endedAt: new Date(), endReason: 'no_answer' } }, { new: true }).setOptions({ skipTenantCheck: true });
     if (!call) return;
     ids(call).forEach((uid) => realtime.toUser(uid, 'call:missed', { callId: id, status: 'MISSED' }));
-    await notifyUsers({ societyId: String(call.societyId), userIds: [call.calleeId], type: NotificationType.CALL, title: 'Missed call', body: `${call.callerName ?? 'Someone'} called you`, data: { callId: id, kind: 'missed_call' } });
+    await notifyUsers({ societyId: String(call.societyId), userIds: [call.calleeId], type: NotificationType.CALL, title: 'Missed call', body: `${call.callerName ?? 'Someone'} called you`, data: { callId: id, kind: 'missed_call', route: 'calls' } });
   },
 
   async sweep() {

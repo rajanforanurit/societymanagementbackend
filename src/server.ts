@@ -6,6 +6,7 @@ import { createApp } from './app';
 import { startScheduler } from './jobs/scheduler';
 import { syncSystemRoles } from './modules/roles/roles.sync';
 import { callService } from './modules/calls/call.service';
+import { cloudflareConfigured, iceServers } from './modules/calls/ice.service';
 import { publicPushStatus } from './modules/notifications/push.service';
 import { initSocket } from './realtime/socket';
 
@@ -25,6 +26,12 @@ async function main() {
     const push = publicPushStatus();
     if (push.problem) logger.error('push_not_ready', { problem: push.problem });
     else logger.info('push_ready', { fcm: push.fcmEnabled, apns: push.apnsEnabled });
+    // Check the Cloudflare TURN key once at start-up so a wrong key shows in the logs and on /health.
+    if (cloudflareConfigured()) {
+      void iceServers('startup-check').then((ice) =>
+        ice.provider === 'cloudflare' ? logger.info('turn_ready', { provider: 'cloudflare' }) : logger.error('turn_not_ready', { provider: 'cloudflare', fallback: ice.provider }),
+      );
+    }
   });
 
   const shutdown = async (signal: string) => {

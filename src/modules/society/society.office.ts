@@ -14,9 +14,9 @@ import { Gate, Society } from './society.model';
  * Society office contacts for residents.
  *
  * Lets the resident app show "Call society admin" (and the guards on the gates) on the
- * Community tab without the resident ever typing or saving a number: the app reads the
- * active society's administrators from here and hands the number to the phone dialer.
- * Only staff numbers of the resident's own (active) society are returned.
+ * Community tab. Calls go app-to-app over WebRTC (/api/v1/calls) using the userId returned
+ * here, so staff personal mobile numbers are NOT returned. Only staff of the resident's own
+ * (active) society are listed; the society's published office / emergency lines still are.
  */
 export const societyOfficeRouter = new ModuleRouter('/api/v1/user/society-office', {
   tag: 'Resident - Society office',
@@ -50,9 +50,9 @@ const clean = (v?: string | null) => (typeof v === 'string' && v.trim() ? v.trim
 societyOfficeRouter.add({
   method: 'get',
   path: '/',
-  summary: 'Society admins and gate guards I can call',
+  summary: 'Society admins and gate guards I can call in the app',
   description:
-    'Active administrators of my active society (primary administrator first) with their mobile numbers, the society office / emergency lines, and the active guards with their gate. The app dials these directly, so residents never need to save a number.',
+    'Active administrators of my active society (primary administrator first), the society office / emergency lines, and the active guards with their gate. Call staff in-app with POST /api/v1/calls { calleeId: userId }. Personal mobile numbers are never returned.',
   response: officeItem,
   errors: [404],
   handler: async (req: Request, res: Response) => {
@@ -66,7 +66,7 @@ societyOfficeRouter.add({
     ]);
 
     const userIds = [...profiles.map((p) => p.userId), ...guards.map((g) => g.userId)];
-    const users: any[] = userIds.length ? await User.find({ _id: { $in: userIds }, isActive: true }).select('name mobile email').lean() : [];
+    const users: any[] = userIds.length ? await User.find({ _id: { $in: userIds }, isActive: true }).select('name').lean() : [];
     const byId = new Map(users.map((u) => [String(u._id), u]));
 
     const gateIds = guards.map((g) => g.gateId).filter(Boolean);
@@ -81,8 +81,6 @@ societyOfficeRouter.add({
           userId: String(p.userId),
           name: u.name as string,
           designation: clean(p.designation) ?? 'Society admin',
-          phone: clean(u.mobile),
-          email: clean(u.email),
           isPrimary: p.designation === PRIMARY,
         };
       })
@@ -92,7 +90,7 @@ societyOfficeRouter.add({
       .filter((g) => byId.has(String(g.userId)))
       .map((g) => {
         const u = byId.get(String(g.userId));
-        return { userId: String(g.userId), name: u.name as string, gate: g.gateId ? gateName.get(String(g.gateId)) : undefined, shift: clean(g.shift), phone: clean(u.mobile) };
+        return { userId: String(g.userId), name: u.name as string, gate: g.gateId ? gateName.get(String(g.gateId)) : undefined, shift: clean(g.shift) };
       })
       .sort((a, b) => (a.gate ?? '').localeCompare(b.gate ?? '') || a.name.localeCompare(b.name));
 

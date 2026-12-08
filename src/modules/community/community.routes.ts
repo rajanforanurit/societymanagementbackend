@@ -5,7 +5,7 @@ import { Permission as P } from '../../common/constants/permissions';
 import { crudRoutes } from '../../common/openapi/crudRoutes';
 import { ModuleRouter } from '../../common/openapi/router';
 import { created, ok, paged } from '../../common/responses/respond';
-import { crudController } from '../../common/services/crud.controller';
+import { CrudController, crudController } from '../../common/services/crud.controller';
 import { idParam, listQuery } from '../../common/validators/common';
 import * as s from './community.schema';
 import { directory, noticeExtra, noticeService, pollExtra, pollService, postService, shapePoll } from './community.service';
@@ -20,9 +20,18 @@ export const communityAdminRouter = new ModuleRouter('/api/v1/admin', {
   societyScoped: true,
   feature: 'community',
 });
-crudRoutes(communityAdminRouter, { path: '/notices', name: 'Notice', controller: crudController(noticeService, { label: 'Notice', prepare: (r, b) => ({ ...b, authorId: r.auth.userId, status: 'DRAFT' }) }), create: s.noticeBody, query: s.noticeQuery, item: s.noticeItem, read: [P.NOTICE_MANAGE], write: [P.NOTICE_MANAGE] });
+// Notices use the generic CRUD routes, with handlers that validate attachments and return
+// attachment metadata (attachmentFiles / hasAttachments) for the pin icon and file list.
+const noticeController: CrudController = {
+  ...crudController(noticeService, { label: 'Notice' }),
+  list: async (req: Request, res: Response) => paged(res, await noticeExtra.list(sid(req), req.valid.query)),
+  get: async (req: Request, res: Response) => ok(res, await noticeExtra.decorateOne(sid(req), await noticeService.get(sid(req), req.valid.params.id))),
+  create: async (req: Request, res: Response) => created(res, await noticeExtra.create(sid(req), req.auth.userId, req.valid.body), 'Notice created'),
+  update: async (req: Request, res: Response) => ok(res, await noticeExtra.update(sid(req), req.auth.userId, req.valid.params.id, req.valid.body), 'Notice updated'),
+};
+crudRoutes(communityAdminRouter, { path: '/notices', name: 'Notice', controller: noticeController, create: s.noticeBody, update: s.noticeUpdateBody, query: s.noticeQuery, item: s.noticeItem, read: [P.NOTICE_MANAGE], write: [P.NOTICE_MANAGE] });
 communityAdminRouter
-  .add({ method: 'post', path: '/notices/:id/publish', summary: 'Publish a notice and push-notify the targeted residents', description: 'Audience can target the whole society, specific towers or specific flats. EMERGENCY notices bypass notification preferences.', permissions: [P.NOTICE_MANAGE], params: idParam, response: s.noticeItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await noticeExtra.publish(sid(req), req.auth.userId, req.valid.params.id), 'Notice published') })
+  .add({ method: 'post', path: '/notices/:id/publish', summary: 'Publish a notice and push-notify the targeted residents', description: 'Audience can target the whole society, specific towers or specific flats. Every targeted resident gets an inbox notification, a socket event and a push (route=notice, noticeId, hasAttachments). EMERGENCY notices bypass notification preferences. Attach files by uploading them to POST /api/v1/files first and passing their ids in attachments (max 10).', permissions: [P.NOTICE_MANAGE], params: idParam, response: s.noticeItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await noticeExtra.publish(sid(req), req.auth.userId, req.valid.params.id), 'Notice published') })
   .add({ method: 'post', path: '/notices/:id/archive', summary: 'Archive a notice', permissions: [P.NOTICE_MANAGE], params: idParam, response: s.noticeItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await noticeExtra.archive(sid(req), req.auth.userId, req.valid.params.id), 'Notice archived') });
 crudRoutes(communityAdminRouter, { path: '/polls', name: 'Poll', controller: crudController(pollService, { label: 'Poll', prepare: (_r, b) => ({ ...b, status: 'DRAFT' }) }), create: s.pollBody, query: s.pollQuery, item: s.pollItem, read: [P.POLL_MANAGE], write: [P.POLL_MANAGE] });
 communityAdminRouter

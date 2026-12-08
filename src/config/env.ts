@@ -24,7 +24,7 @@ const schema = z
     BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
     CORS_ORIGINS: z.string().default('*'),
     UPLOAD_DIR: z.string().default('uploads'),
-    MAX_UPLOAD_MB: z.coerce.number().default(5),
+    MAX_UPLOAD_MB: z.coerce.number().default(10),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().default(900000),
     RATE_LIMIT_MAX: z.coerce.number().int().default(1000),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().default(40),
@@ -41,6 +41,15 @@ const schema = z
     STUN_URLS: z.string().default('stun:stun.l.google.com:19302'),
     TURN_URLS: z.string().default(''),
     TURN_SECRET: z.string().default(''),
+    // Static TURN credentials, for managed TURN providers (Metered, ExpressTURN, Twilio,
+    // Cloudflare...) that hand out a fixed username / password instead of a shared secret.
+    // Used only when TURN_SECRET is empty.
+    TURN_USERNAME: z.string().default(''),
+    TURN_PASSWORD: z.string().default(''),
+    // Cloudflare Realtime TURN (dashboard: Realtime > TURN Server > Create TURN key).
+    // When both are set they take priority over TURN_URLS / TURN_SECRET.
+    CLOUDFLARE_TURN_KEY_ID: z.string().trim().default(''),
+    CLOUDFLARE_TURN_API_TOKEN: z.string().trim().default(''),
     TURN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
     FCM_PROJECT_ID: z.string().default(''),
     FCM_CLIENT_EMAIL: z.string().default(''),

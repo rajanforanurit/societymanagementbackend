@@ -81,6 +81,8 @@ export const CommunityPost = defineModel(
       title: { type: String, required: true },
       body: { type: String, required: true, maxlength: 5000 },
       images: [ref('File')],
+      /** Documents (PDF, Excel, images) attached to the post; shown with a pin icon. */
+      attachments: [ref('File')],
       status: { type: String, enum: vals(ApprovalStatus), default: 'DRAFT', index: true },
       rejectionReason: String,
       publishedAt: Date,

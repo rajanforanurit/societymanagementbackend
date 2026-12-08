@@ -23,4 +23,5 @@ export const callItem = entity({
   endedAt: dateTime.optional(),
   endReason: z.string().optional(),
 });
-export const iceItem = z.object({ iceServers: z.array(z.object({ urls: z.array(z.string()), username: z.string().optional(), credential: z.string().optional() })), ringSeconds: z.number().int(), expiresInSeconds: z.number().int() });
+export const activeItem = callItem.extend({ isCaller: z.boolean(), ringSecondsLeft: z.number().int() });
+export const iceItem = z.object({ iceServers: z.array(z.object({ urls: z.array(z.string()), username: z.string().optional(), credential: z.string().optional() })), ringSeconds: z.number().int(), expiresInSeconds: z.number().int(), relayConfigured: z.boolean(), provider: z.enum(['cloudflare', 'coturn', 'static', 'stun-only']) });

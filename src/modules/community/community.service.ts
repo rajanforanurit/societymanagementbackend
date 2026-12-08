@@ -11,6 +11,7 @@ import { Resident } from '../resident/resident.model';
 import { Flat } from '../society/society.model';
 import { ApprovalRequest } from '../approvals/approval.model';
 import { File } from '../files/files.model';
+import { claimAttachments, withAttachmentMeta } from '../files/attachments';
 import { CommunityPost, Notice, Poll, PostComment, PostLike, PostView, Vote } from './community.model';
 
 export const noticeService = createCrudService({ model: Notice, name: 'Notice', searchFields: ['title', 'body'], filterable: ['type', 'status'], sortable: ['createdAt', 'publishAt', 'pinned'] });
@@ -29,29 +30,75 @@ const audienceFilter = async (societyId: string, flatIds: string[]) => {
   return { $or: [{ 'audience.all': true }, { 'audience.flatIds': { $in: flatIds.map(oid) } }, ...(towers.length ? [{ 'audience.towerIds': { $in: towers } }] : [])] };
 };
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 export const noticeExtra = {
+  /** Notices as the apps read them: attachment metadata (for the pin icon and file list) and author name. */
+  async decorate(societyId: string, docs: any[]) {
+    const items = await withAttachmentMeta(societyId, docs);
+    const authors = await usersById(items.map((n: any) => n.authorId));
+    return items.map((n: any) => ({ ...n, authorName: authors.get(String(n.authorId))?.name ?? n.authorName }));
+  },
+  async decorateOne(societyId: string, doc: any) {
+    return (await noticeExtra.decorate(societyId, [doc]))[0];
+  },
+  async list(societyId: string, q: any) {
+    const r = await noticeService.list(societyId, q);
+    return { ...r, items: await noticeExtra.decorate(societyId, r.items) };
+  },
+  async create(societyId: string, userId: string, body: any) {
+    const attachments = await claimAttachments(societyId, body.attachments, { uploadedBy: userId });
+    const n = await noticeService.create(societyId, userId, { ...body, attachments, authorId: userId, status: 'DRAFT' });
+    return noticeExtra.decorateOne(societyId, n);
+  },
+  async update(societyId: string, userId: string, id: string, body: any) {
+    const data = { ...body };
+    if (data.attachments !== undefined) {
+      const existing: any = await Notice.findOne({ _id: id, societyId }).select('attachments');
+      if (!existing) throw ApiError.notFound('Notice not found');
+      data.attachments = await claimAttachments(societyId, data.attachments, { uploadedBy: userId, alreadyAttached: existing.attachments });
+    }
+    const n = await noticeService.update(societyId, id, userId, data);
+    return noticeExtra.decorateOne(societyId, n);
+  },
   async publish(societyId: string, userId: string, id: string) {
     const n: any = await Notice.findOneAndUpdate({ _id: id, societyId, status: { $in: ['DRAFT', 'ARCHIVED'] } }, { $set: { status: 'PUBLISHED', publishAt: new Date(), authorId: userId, updatedBy: userId } }, { new: true });
     if (!n) throw ApiError.conflict('Notice not found or already published', 'INVALID_STATE');
+    const shaped: any = await noticeExtra.decorateOne(societyId, n);
     const flatIds = n.audience?.all ? undefined : [...(n.audience.flatIds ?? []).map(String), ...(await Flat.find({ societyId, towerId: { $in: n.audience.towerIds ?? [] } }).select('_id')).map((f: any) => String(f._id))];
-    await notifyAllResidents(societyId, { type: n.type === 'EMERGENCY' ? NotificationType.EMERGENCY : NotificationType.ANNOUNCEMENT, title: n.title, body: n.body.slice(0, 160), data: { noticeId: id, noticeType: n.type }, event: n.type === 'EMERGENCY' ? 'emergency:announcement' : 'notice:published' }, flatIds);
-    return n;
+    const files = shaped.attachmentCount ? ` 📎 ${plural(shaped.attachmentCount, 'attachment')}` : '';
+    const excerpt = n.body.length > 140 ? `${n.body.slice(0, 140)}…` : n.body;
+    // Inbox entry + socket event + push for every resident in the audience. Tapping it opens
+    // the notice (route + noticeId), where the attachments are listed.
+    await notifyAllResidents(
+      societyId,
+      {
+        type: n.type === 'EMERGENCY' ? NotificationType.EMERGENCY : NotificationType.ANNOUNCEMENT,
+        title: n.title,
+        body: `${excerpt}${files}`,
+        data: { noticeId: id, noticeType: n.type, route: 'notice', kind: n.type === 'EMERGENCY' ? 'EMERGENCY' : 'ANNOUNCEMENT', hasAttachments: Boolean(shaped.hasAttachments), attachmentCount: shaped.attachmentCount ?? 0 },
+        event: n.type === 'EMERGENCY' ? 'emergency:announcement' : 'notice:published',
+      },
+      flatIds,
+    );
+    return shaped;
   },
   async archive(societyId: string, userId: string, id: string) {
     const n = await Notice.findOneAndUpdate({ _id: id, societyId, status: 'PUBLISHED' }, { $set: { status: 'ARCHIVED', updatedBy: userId } }, { new: true });
     if (!n) throw ApiError.conflict('Only published notices can be archived', 'INVALID_STATE');
-    return n;
+    return noticeExtra.decorateOne(societyId, n);
   },
   async listForResident(societyId: string, flatIds: string[], q: any) {
     const now = new Date();
     const f: Record<string, any> = { societyId, status: 'PUBLISHED', $and: [{ $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }, await audienceFilter(societyId, flatIds)] };
     if (q.type) f.type = q.type;
-    return paginate(Notice, applyListFilters(f, q, ['title', 'body']), q, { sortable: ['pinned', 'publishAt', 'createdAt'], defaultSort: '-pinned,-publishAt' });
+    const r = await paginate(Notice, applyListFilters(f, q, ['title', 'body']), q, { sortable: ['pinned', 'publishAt', 'createdAt'], defaultSort: '-pinned,-publishAt' });
+    return { ...r, items: await noticeExtra.decorate(societyId, r.items) };
   },
   async getForResident(societyId: string, flatIds: string[], id: string) {
     const n = await Notice.findOne({ _id: id, societyId, status: 'PUBLISHED', ...(await audienceFilter(societyId, flatIds)) });
     if (!n) throw ApiError.notFound('Notice not found');
-    return n;
+    return noticeExtra.decorateOne(societyId, n);
   },
 };
 
@@ -136,6 +183,10 @@ async function claimImages(societyId: string, userId: string, images?: string[])
   await File.updateMany({ _id: { $in: ids }, societyId, uploadedBy: userId }, { $set: { visibility: 'SOCIETY' } });
 }
 
+async function claimPostAttachments(societyId: string, userId: string, attachments?: string[]) {
+  return claimAttachments(societyId, attachments, { uploadedBy: userId });
+}
+
 async function usersById(ids: unknown[]) {
   const unique = [...new Set(ids.filter(Boolean).map(String))];
   const users: any[] = unique.length ? await User.find({ _id: { $in: unique } }).select('name avatarFileId') : [];
@@ -143,7 +194,7 @@ async function usersById(ids: unknown[]) {
 }
 
 async function decoratePosts(societyId: string, docs: any[], viewerId?: string) {
-  const items = docs.map(toPlain);
+  const items = await withAttachmentMeta(societyId, docs.map(toPlain));
   if (!items.length) return items;
   const postIds = items.map(idOf);
   const users = await usersById(items.map((i) => i.authorId));
@@ -189,11 +240,13 @@ export const postService = {
     const flat: any = flatIds[0] ? await Flat.findOne({ _id: flatIds[0], societyId }) : null;
     const { saveAsDraft, ...data } = body;
     await claimImages(societyId, userId, data.images);
+    data.attachments = await claimPostAttachments(societyId, userId, data.attachments);
     const post: any = await CommunityPost.create({ ...data, societyId, authorId: userId, authorName: user?.name, flatLabel: flat?.label, createdBy: userId });
     return saveAsDraft ? post : postService.submit(societyId, userId, String(post._id));
   },
   async update(societyId: string, userId: string, id: string, body: any) {
     if (body.images) await claimImages(societyId, userId, body.images);
+    if (body.attachments) body = { ...body, attachments: await claimPostAttachments(societyId, userId, body.attachments) };
     const p = await CommunityPost.findOneAndUpdate({ _id: id, societyId, authorId: userId, status: { $in: ['DRAFT', 'CHANGES_REQUESTED', 'REJECTED'] } }, { $set: { ...body, updatedBy: userId } }, { new: true });
     if (!p) throw ApiError.conflict('Post not found or not editable in its current state', 'NOT_EDITABLE');
     return p;
@@ -302,7 +355,7 @@ export const postService = {
     return one;
   },
   async withAuthors(societyId: string, r: any) {
-    const items: any[] = (r.items ?? r.data ?? []).map((i: any) => (i?.toJSON ? i.toJSON() : i));
+    const items: any[] = await withAttachmentMeta(societyId, (r.items ?? r.data ?? []).map((i: any) => (i?.toJSON ? i.toJSON() : i)));
     const users: any[] = await User.find({ _id: { $in: items.map((i) => i.authorId) } }).select('name mobile avatarFileId');
     const m = new Map(users.map((u) => [String(u._id), u]));
     const mapped = items.map((i) => {

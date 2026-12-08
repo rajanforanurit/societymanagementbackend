@@ -6,27 +6,92 @@ import { randomToken, sha256 } from '../../common/utils/crypto';
 import { env } from '../../config/env';
 import { AdminProfile } from '../admin/admin.model';
 import { User } from '../auth/auth.model';
-import { CommunityPost } from '../community/community.model';
+import { CommunityPost, Notice } from '../community/community.model';
 import { DomesticHelp } from '../domestic-help/domestic.model';
 import { Resident } from '../resident/resident.model';
+import { Flat } from '../society/society.model';
 import { File } from './files.model';
 
 const dir = path.resolve(env.UPLOAD_DIR);
 fs.mkdirSync(dir, { recursive: true });
 
-const ALLOWED: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'application/pdf': '.pdf' };
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const XLS = 'application/vnd.ms-excel';
+
+/** Accepted MIME types and the extension they are stored with. */
+export const ALLOWED: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/bmp': '.bmp',
+  'application/pdf': '.pdf',
+  [XLS]: '.xls',
+  [XLSX]: '.xlsx',
+};
+
+/** By extension, for clients that upload as application/octet-stream (common on Android). */
+const BY_EXTENSION: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  bmp: 'image/bmp',
+  pdf: 'application/pdf',
+  xls: XLS,
+  xlsx: XLSX,
+};
+
+const ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'application/x-pdf': 'application/pdf',
+  'application/excel': XLS,
+  'application/x-excel': XLS,
+  'application/x-msexcel': XLS,
+};
+
+/** The MIME type to store: the declared one when it is specific, otherwise from the extension. */
+export function resolveMime(declared: string | undefined, originalName: string | undefined): string {
+  const d = (declared ?? '').toLowerCase().split(';')[0].trim();
+  const normalised = ALIASES[d] ?? d;
+  if (ALLOWED[normalised]) return normalised;
+  const ext = path.extname(originalName ?? '').replace('.', '').toLowerCase();
+  return BY_EXTENSION[ext] ?? normalised;
+}
+
+const isZip = (b: Buffer) => b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+const isOle = (b: Buffer) => b.subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1';
+const isIsoBmff = (b: Buffer) => b.length > 12 && b.subarray(4, 8).toString() === 'ftyp';
 
 const signatures: Record<string, (b: Buffer) => boolean> = {
   'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8,
   'image/png': (b) => b.subarray(0, 4).toString('hex') === '89504e47',
   'image/webp': (b) => b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP',
+  'image/gif': (b) => b.subarray(0, 4).toString() === 'GIF8',
+  'image/heic': isIsoBmff,
+  'image/heif': isIsoBmff,
+  'image/bmp': (b) => b.subarray(0, 2).toString() === 'BM',
   'application/pdf': (b) => b.subarray(0, 4).toString() === '%PDF',
+  // .xls is an OLE compound file; .xlsx is a ZIP container (Office Open XML).
+  [XLS]: isOle,
+  [XLSX]: isZip,
 };
 
 export const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: env.MAX_UPLOAD_MB * 1024 * 1024, files: 1 },
-  fileFilter: (_req, file, cb) => (ALLOWED[file.mimetype] ? cb(null, true) : cb(ApiError.badRequest('Only JPEG, PNG, WebP and PDF files are allowed', 'UNSUPPORTED_FILE_TYPE') as any)),
+  fileFilter: (_req, file, cb) => {
+    file.mimetype = resolveMime(file.mimetype, file.originalname);
+    return ALLOWED[file.mimetype]
+      ? cb(null, true)
+      : cb(ApiError.badRequest('Only images (JPG, PNG, WebP, GIF, HEIC), PDF and Excel (XLS, XLSX) files are allowed', 'UNSUPPORTED_FILE_TYPE') as any);
+  },
 }).single('file');
 
 export async function saveFile(societyId: string, userId: string, file: Express.Multer.File | undefined, opts: { purpose: string; visibility: string }) {
@@ -61,7 +126,24 @@ async function canSeePrivate(societyId: string, userId: string, file: any, isAdm
     if (!residentFlatIds.length) return false;
     return Boolean(await DomesticHelp.exists({ societyId, helpType: 'MAID', registeredBy: file.uploadedBy, photoFileId: file._id, 'flats.flatId': { $in: residentFlatIds } }));
   }
-  return Boolean(await CommunityPost.exists({ societyId, images: file._id, status: { $in: ['APPROVED', 'PUBLISHED'] } }));
+  if (await CommunityPost.exists({ societyId, $or: [{ images: file._id }, { attachments: file._id }], status: { $in: ['APPROVED', 'PUBLISHED'] } })) return true;
+  return noticeAttachmentVisible(societyId, file._id, residentFlatIds);
+}
+
+/**
+ * A file attached to a PUBLISHED notice is visible to the members that notice targets:
+ * everyone for a society-wide notice, otherwise residents of the targeted flats / towers.
+ */
+async function noticeAttachmentVisible(societyId: string, fileId: unknown, residentFlatIds: string[]) {
+  const notices: any[] = await Notice.find({ societyId, attachments: fileId, status: 'PUBLISHED' }).select('audience').limit(20).lean();
+  if (!notices.length) return false;
+  if (notices.some((n) => n.audience?.all !== false)) return true;
+  if (!residentFlatIds.length) return false;
+  const mine = new Set(residentFlatIds.map(String));
+  if (notices.some((n) => (n.audience?.flatIds ?? []).some((f: unknown) => mine.has(String(f))))) return true;
+  const flats: any[] = await Flat.find({ societyId, _id: { $in: residentFlatIds } }).select('towerId').lean();
+  const towers = new Set(flats.map((f) => String(f.towerId)).filter((t) => t !== 'undefined'));
+  return notices.some((n) => (n.audience?.towerIds ?? []).some((t: unknown) => towers.has(String(t))));
 }
 
 export async function resolveFile(societyId: string, userId: string, id: string, isAdmin: boolean, residentFlatIds: string[] = []) {

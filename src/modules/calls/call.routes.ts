@@ -22,8 +22,9 @@ const me = (req: Request): Caller => {
 const act = (to: 'ACCEPTED' | 'REJECTED' | 'CANCELLED' | 'ENDED') => async (req: Request, res: Response) => ok(res, await svc.transition(me(req), req.valid.params.id, to));
 
 callRouter
-  .add({ method: 'get', path: '/ice-servers', summary: 'STUN/TURN servers for WebRTC (time-limited credentials)', response: s.iceItem, handler: async (req: Request, res: Response) => ok(res, iceServers(req.auth.userId)) })
+  .add({ method: 'get', path: '/ice-servers', summary: 'STUN/TURN servers for WebRTC (time-limited credentials)', response: s.iceItem, handler: async (req: Request, res: Response) => ok(res, await iceServers(req.auth.userId)) })
   .add({ method: 'get', path: '/contacts', summary: 'People I can call, according to my role and society', query: s.contactsQuery, response: z.array(s.contactItem), handler: async (req: Request, res: Response) => ok(res, await svc.contacts(me(req), req.valid.query)) })
+  .add({ method: 'get', path: '/active', summary: 'My ringing or ongoing call (null when none)', description: 'Used by the apps on start / resume to show an incoming call whose socket event was missed while the app was closed.', response: s.activeItem.nullable(), handler: async (req: Request, res: Response) => ok(res, await svc.active(me(req))) })
   .add({ method: 'get', path: '/history', summary: 'My call history', query: s.historyQuery, response: s.callItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await svc.history(me(req), req.valid.query)) })
   .add({ method: 'post', path: '/', summary: 'Start a call', description: 'Rings the callee (socket call:incoming + push). 403 if the callee is outside my society or not allowed for my role; 409 if either side is busy.', body: s.startCallBody, response: s.callItem, status: 201, errors: [403, 409], handler: async (req: Request, res: Response) => created(res, await svc.start(me(req), req.valid.body.calleeId), 'Calling') })
   .add({ method: 'get', path: '/:id', summary: 'Call status', params: idParam, response: s.callItem, handler: async (req: Request, res: Response) => ok(res, await svc.load(me(req), req.valid.params.id)) })
