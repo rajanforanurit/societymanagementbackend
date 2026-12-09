@@ -284,18 +284,47 @@ export const postService = {
     return p;
   },
   async view(societyId: string, userId: string, id: string) {
-    const p: any = await postService.visible(societyId, id);
-    if (String(p.authorId) === userId) return { viewCount: Math.max(0, Number(p.viewCount ?? 0)), viewed: true };
-    let inserted = false;
-    try {
-      const r = await PostView.updateOne({ societyId, postId: id, userId }, { $setOnInsert: { userId } }, { upsert: true });
-      inserted = r.upsertedCount > 0;
-    } catch (e: any) {
-      if (e?.code !== 11000) throw e;
-    }
-    if (inserted) await CommunityPost.updateOne({ _id: id, societyId }, { $inc: { viewCount: 1 } });
-    const fresh: any = await CommunityPost.findOne({ _id: id, societyId }).select('viewCount');
-    return { viewCount: Math.max(0, Number(fresh?.viewCount ?? 0)), viewed: true };
+    await postService.visible(societyId, id);
+    const [one] = await postService.viewMany(societyId, userId, [id]);
+    return { viewCount: one?.viewCount ?? 0, viewed: true };
+  },
+  /**
+   * Records that `userId` has seen each post (feed impression or opened post).
+   * One PostView per (society, post, user) — enforced by the unique index — so
+   * repeated calls, screen rebuilds and retries never inflate the count. The
+   * counter on the post is only incremented for views that were actually new.
+   * The author's own views are not counted. Unknown / hidden posts are skipped.
+   */
+  async viewMany(societyId: string, userId: string, ids: string[]) {
+    const unique = [...new Set(ids.map(String))].slice(0, 100);
+    if (!unique.length) return [] as { id: string; viewCount: number; viewed: boolean }[];
+    const posts: any[] = await CommunityPost.find({ _id: { $in: unique }, societyId, status: { $in: VISIBLE_STATUSES } }).select('authorId');
+    const countable = posts.filter((p) => String(p.authorId) !== String(userId)).map((p) => String(p._id));
+    const fresh: string[] = [];
+    await Promise.all(
+      countable.map(async (postId) => {
+        try {
+          const r = await PostView.updateOne({ societyId, postId, userId }, { $setOnInsert: { userId } }, { upsert: true });
+          if (r.upsertedCount > 0) fresh.push(postId);
+        } catch (e: any) {
+          // Two requests racing on the same view: the loser hits the unique index.
+          if (e?.code !== 11000) throw e;
+        }
+      }),
+    );
+    if (fresh.length) await CommunityPost.updateMany({ _id: { $in: fresh }, societyId }, { $inc: { viewCount: 1 } });
+    const latest: any[] = await CommunityPost.find({ _id: { $in: posts.map((p) => p._id) }, societyId }).select('viewCount');
+    return latest.map((p) => ({ id: String(p._id), viewCount: Math.max(0, Number(p.viewCount ?? 0)), viewed: true }));
+  },
+  /**
+   * Rebuilds every post's viewCount from the PostView collection. Safe to run
+   * any time; fixes counters that drifted before views were deduplicated.
+   */
+  async recountViews(societyId: string) {
+    const rows: any[] = await PostView.aggregate([{ $match: { societyId: oid(societyId) } }, { $group: { _id: '$postId', n: { $sum: 1 } } }]);
+    const ops = rows.map((r) => ({ updateOne: { filter: { _id: r._id, societyId: oid(societyId) }, update: { $set: { viewCount: r.n } } } }));
+    if (ops.length) await CommunityPost.bulkWrite(ops as any);
+    return { posts: ops.length };
   },
   async comment(societyId: string, userId: string, id: string, text: string, parentId?: string) {
     await postService.visible(societyId, id);
