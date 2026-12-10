@@ -16,7 +16,7 @@ export const signalsItem = z.object({
   signals: z.array(z.object({ seq: z.number().int(), type: z.enum(['offer', 'answer', 'candidate']), data: z.any() })),
 });
 
-export const contactItem = z.object({ userId: objectId, name: z.string(), role: z.enum(['RESIDENT', 'GUARD', 'SOCIETY_ADMIN']), label: z.string().optional() });
+export const contactItem = z.object({ userId: objectId, name: z.string(), role: z.enum(['RESIDENT', 'GUARD', 'SOCIETY_ADMIN']), label: z.string().optional(), avatarFileId: objectId.optional() });
 export const callItem = entity({
   callerId: objectId,
   calleeId: objectId,
@@ -26,10 +26,14 @@ export const callItem = entity({
   callerLabel: z.string().optional(),
   calleeName: z.string().optional(),
   calleeLabel: z.string().optional(),
+  callerAvatarFileId: objectId.optional(),
+  calleeAvatarFileId: objectId.optional(),
   status: z.enum(CALL_STATUSES),
   answeredAt: dateTime.optional(),
   endedAt: dateTime.optional(),
   endReason: z.string().optional(),
 });
 export const activeItem = callItem.extend({ isCaller: z.boolean(), ringSecondsLeft: z.number().int() });
+/** GET /call-actions/:id and its POST actions. */
+export const callActionItem = z.object({ id: objectId, status: z.enum(CALL_STATUSES) });
 export const iceItem = z.object({ iceServers: z.array(z.object({ urls: z.array(z.string()), username: z.string().optional(), credential: z.string().optional() })), ringSeconds: z.number().int(), expiresInSeconds: z.number().int(), relayConfigured: z.boolean(), provider: z.enum(['cloudflare', 'coturn', 'static', 'stun-only']) });

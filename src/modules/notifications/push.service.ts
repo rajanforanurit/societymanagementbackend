@@ -162,11 +162,16 @@ const FCM_DEAD_TOKEN_CODES = new Set([
 ]);
 
 async function sendFcm(token: string, msg: PushMessage): Promise<SendOutcome> {
+  const stringData = Object.fromEntries(
+    Object.entries(msg.data ?? {}).map(([k, v]) => [k, String(v)]),
+  );
+  return sendFcmMessage(buildFcmMessage(token, msg, stringData));
+}
+
+/** Sends a ready firebase-admin message and maps FCM errors (dead token, wrong project...). */
+async function sendFcmMessage(message: Message): Promise<SendOutcome> {
   try {
-    const stringData = Object.fromEntries(
-      Object.entries(msg.data ?? {}).map(([k, v]) => [k, String(v)]),
-    );
-    await getMessaging(fcmApp()).send(buildFcmMessage(token, msg, stringData));
+    await getMessaging(fcmApp()).send(message);
     return { ok: true, provider: 'fcm', status: 200 };
   } catch (err) {
     const e = err as { code?: string; errorInfo?: { code?: string }; message?: string };
@@ -292,7 +297,8 @@ export async function sendPushToUsers(
     return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: true };
   }
 
-  const tokens = (await PushToken.find({ userId: { $in: unique } }).select('token platform')) as any[];
+  // VoIP tokens only take incoming-call pushes (sendIncomingCallPush).
+  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: { $ne: 'IOS_VOIP' } }).select('token platform')) as any[];
   if (!tokens.length) {
     lastSend = { at: new Date().toISOString(), attempted: 0, delivered: 0, failed: 0, errors: ['No registered device for the target user(s): the app never sent its push token after login.'] };
     return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: false };
@@ -301,16 +307,33 @@ export async function sendPushToUsers(
   const results = await Promise.allSettled(
     tokens.map(async (t: any) => {
       const platform = String(t.platform);
-      if (platform === 'IOS') {
-        if (pushConfig.apnsEnabled) return sendApns(t.token, msg);
-        if (pushConfig.fcmEnabled) return sendFcm(t.token, msg);
-        return { ok: false as const, provider: 'none', error: 'iOS push not configured' };
-      }
+      if (platform === 'IOS') return sendIos(t.token, msg);
       if (pushConfig.fcmEnabled) return sendFcm(t.token, msg);
       return { ok: false as const, provider: 'none', error: 'FCM not configured' };
     }),
   );
+  return settle(tokens, results);
+}
 
+/**
+ * The apps register their FCM token for iOS (firebase_messaging), so iOS goes through FCM.
+ * Only a raw APNs device token (64 hex characters) is sent to APNs directly: APNs rejects an
+ * FCM token with BadDeviceToken, and the token would then be purged, so configuring APNs
+ * (needed for VoIP call pushes) must not reroute FCM tokens.
+ */
+function sendIos(token: string, msg: PushMessage): Promise<SendOutcome> {
+  if (pushConfig.apnsEnabled && looksLikeApnsDeviceToken(token)) return sendApns(token, msg);
+  if (pushConfig.fcmEnabled) return sendFcm(token, msg);
+  if (pushConfig.apnsEnabled) return sendApns(token, msg);
+  return Promise.resolve({ ok: false, provider: 'none', error: 'iOS push not configured' });
+}
+
+export function looksLikeApnsDeviceToken(token: string): boolean {
+  return /^[0-9a-f]{64}$/i.test(token);
+}
+
+/** Counts outcomes, purges dead tokens and records the send for GET /health. */
+async function settle(tokens: any[], results: PromiseSettledResult<SendOutcome>[]): Promise<PushResult> {
   let delivered = 0;
   let failed = 0;
   const errors = new Set<string>();
@@ -362,6 +385,188 @@ export async function sendPushToUsers(
     skipped: false,
     ...(errors.size ? { errors: [...errors].slice(0, 5) } : {}),
   };
+}
+
+// ---------------------------------------------------------------- in-app calls
+
+/** What the apps read from an incoming-call push (packages/shared/lib/services/calls). */
+export interface IncomingCallPush {
+  callId: string;
+  callerId: string;
+  callerRole: string;
+  callerName: string;
+  callerLabel?: string;
+  /** Caller's profile photo; the callee's app loads it from GET /files/:id. */
+  callerAvatarFileId?: string;
+  societyId: string;
+  ringSeconds: number;
+  /** Lets the callee's phone check / decline the call via /call-actions without a session. */
+  callToken?: string;
+}
+
+/** Pushes that stop a call ringing on the callee's other / closed phones. */
+export type CallEndKind = 'call_cancelled' | 'call_missed' | 'call_answered' | 'call_rejected' | 'call_ended';
+
+function incomingCallData(p: IncomingCallPush): Record<string, string> {
+  const data: Record<string, string> = {
+    kind: 'incoming_call',
+    route: 'call',
+    type: 'CALL',
+    callId: p.callId,
+    callerId: p.callerId,
+    callerRole: p.callerRole,
+    callerName: p.callerName,
+    societyId: p.societyId,
+    ringSeconds: String(p.ringSeconds),
+  };
+  if (p.callerLabel) data.callerLabel = p.callerLabel;
+  if (p.callerAvatarFileId) data.callerAvatarFileId = p.callerAvatarFileId;
+  if (p.callToken) data.callToken = p.callToken;
+  return data;
+}
+
+/**
+ * Rings the callee's phones, like a phone call:
+ * - Android: data-only, high-priority FCM. The app shows the phone's own full-screen call
+ *   screen (locked) or a heads-up call notification with Answer / Decline, and rings. A
+ *   `notification` block must NOT be sent: Android would show a plain notification instead.
+ * - iOS with a VoIP token (IOS_VOIP): a PushKit VoIP push to "<bundle id>.voip"; the app
+ *   reports it to CallKit at once, so it rings even when the app is closed.
+ * - iOS without a VoIP token (older app builds): the previous alert push, as a fallback.
+ *   It is skipped when the user has a VoIP token, or CallKit and a banner would both show.
+ */
+export async function sendIncomingCallPush(
+  calleeId: string,
+  calleeRole: string,
+  p: IncomingCallPush,
+  fallback: { title: string; body: string; channelId: string },
+): Promise<PushResult> {
+  if (!pushConfig.fcmEnabled && !pushConfig.apnsEnabled) {
+    warnOnce();
+    return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: true };
+  }
+  const all = (await PushToken.find({ userId: calleeId }).select('token platform')) as any[];
+  const hasVoip = pushConfig.apnsEnabled && all.some((t) => String(t.platform) === 'IOS_VOIP');
+  const tokens = all.filter((t) => {
+    const platform = String(t.platform);
+    if (platform === 'IOS_VOIP') return pushConfig.apnsEnabled;
+    if (platform === 'IOS') return !hasVoip;
+    return true;
+  });
+  if (!tokens.length) {
+    lastSend = { at: new Date().toISOString(), attempted: 0, delivered: 0, failed: 0, errors: ['Incoming call: the callee has no registered device.'] };
+    return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: false };
+  }
+
+  const data = incomingCallData(p);
+  const ttlMs = Math.max(5, p.ringSeconds) * 1000;
+  const bundleId = pushConfig.apns.appBundleIds[calleeRole] || pushConfig.apns.bundleId;
+  const results = await Promise.allSettled(
+    tokens.map(async (t: any): Promise<SendOutcome> => {
+      const platform = String(t.platform);
+      if (platform === 'IOS_VOIP') return sendApnsVoip(t.token, `${bundleId}.voip`, { aps: {}, ...data }, p.ringSeconds);
+      if (platform === 'IOS') {
+        return sendIos(t.token, { title: fallback.title, body: fallback.body, data, channelId: fallback.channelId, urgent: true, ttlSeconds: p.ringSeconds });
+      }
+      if (!pushConfig.fcmEnabled) return { ok: false, provider: 'none', error: 'FCM not configured' };
+      return sendFcmMessage({
+        token: t.token,
+        data,
+        // The collapse key lets a later "call ended" push replace this one if the phone was
+        // offline, so it never rings for a call that is already over.
+        android: { priority: 'high', ttl: ttlMs, collapseKey: `call_${p.callId}` },
+      });
+    }),
+  );
+  return settle(tokens, results);
+}
+
+/**
+ * Stops the ringing on the given users' Android phones whose app is closed (no socket
+ * there). Data-only and high priority; iOS needs nothing (CallKit is ended by the app).
+ */
+export async function sendCallEndedPush(userIds: string[], callId: string, kind: CallEndKind): Promise<void> {
+  if (!pushConfig.fcmEnabled) return;
+  const unique = [...new Set(userIds.map(String))];
+  if (!unique.length) return;
+  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: 'ANDROID' }).select('token platform')) as any[];
+  if (!tokens.length) return;
+  const results = await Promise.allSettled(
+    tokens.map((t: any) =>
+      sendFcmMessage({
+        token: t.token,
+        data: { kind, callId },
+        android: { priority: 'high', ttl: 60_000, collapseKey: `call_${callId}` },
+      }),
+    ),
+  );
+  await settle(tokens, results);
+}
+
+/** One PushKit VoIP push (apns-push-type: voip, topic "<bundle id>.voip"). */
+function sendApnsVoip(token: string, topic: string, payload: Record<string, unknown>, ttlSeconds: number): Promise<SendOutcome> {
+  const host = pushConfig.apns.useSandbox ? APNS_HOST_SANDBOX : APNS_HOST_PROD;
+  const body = JSON.stringify(payload);
+  return new Promise<SendOutcome>((resolve) => {
+    let client: http2.ClientHttp2Session | null = null;
+    const timer = setTimeout(() => {
+      client?.destroy();
+      resolve({ ok: false, provider: 'apns-voip', error: 'timeout' });
+    }, 10_000);
+    try {
+      client = http2.connect(`https://${host}`);
+      client.on('error', (err) => {
+        clearTimeout(timer);
+        resolve({ ok: false, provider: 'apns-voip', error: err.message });
+      });
+      const req = client.request({
+        ':method': 'POST',
+        ':path': `/3/device/${token}`,
+        'apns-topic': topic,
+        'apns-push-type': 'voip',
+        'apns-priority': '10',
+        // Never deliver a call after it stopped ringing.
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + Math.max(5, ttlSeconds)),
+        authorization: `bearer ${apnsJwt()}`,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+      });
+      let text = '';
+      req.on('response', (headers) => {
+        const status = Number(headers[':status'] ?? 0);
+        req.on('data', (chunk) => (text += chunk));
+        req.on('end', () => {
+          clearTimeout(timer);
+          client?.close();
+          if (status === 200) {
+            resolve({ ok: true, provider: 'apns-voip', status });
+            return;
+          }
+          let reason: string | undefined;
+          try {
+            reason = (JSON.parse(text) as { reason?: string }).reason;
+          } catch {
+            reason = undefined;
+          }
+          // Only a dead token is purged here. "DeviceTokenNotForTopic" usually means a wrong
+          // APNS_BUNDLE_ID_* or a sandbox / production mismatch, which is a config problem.
+          const dead = status === 410 || reason === 'Unregistered' || reason === 'BadDeviceToken';
+          resolve({ ok: false, unregistered: dead, provider: 'apns-voip', status, error: reason ?? `APNs ${status}` });
+        });
+      });
+      req.on('error', (err) => {
+        clearTimeout(timer);
+        client?.close();
+        resolve({ ok: false, provider: 'apns-voip', error: err.message });
+      });
+      req.write(body);
+      req.end();
+    } catch (err) {
+      clearTimeout(timer);
+      client?.close();
+      resolve({ ok: false, provider: 'apns-voip', error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 }
 
 /** Public, secret-free push status for GET /health. */

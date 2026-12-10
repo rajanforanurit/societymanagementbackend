@@ -29,6 +29,7 @@ import { societyDirectoryRouter } from './modules/society/society.directory';
 import { societyOfficeRouter } from './modules/society/society.office';
 import { adminSupportRouter, announcementReadRouter, superDashboardRouter, superPlatformRouter, superSecurityRouter, superSupportRouter } from './modules/super-admin/super-admin.routes';
 import { callRouter } from './modules/calls/call.routes';
+import { callActionRouter } from './modules/calls/call-action.routes';
 import { helpdeskAdminRouter, helpdeskGuardRouter, helpdeskResidentRouter } from './modules/helpdesk/helpdesk.routes';
 import { platformMonitorRouter } from './modules/platform-monitor/platform.routes';
 import { vehicleAdminRouter, vehicleResidentRouter } from './modules/vehicles/vehicle.routes';
@@ -103,4 +104,5 @@ export const allRouters: ModuleRouter[] = [
   propertyInfoResidentRouter,
   propertyInfoGuardRouter,
   callRouter,
+  callActionRouter,
 ];

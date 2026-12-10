@@ -59,6 +59,11 @@ const schema = z
     APNS_KEY_ID: z.string().default(''),
     APNS_PRIVATE_KEY: z.string().default(''),
     APNS_BUNDLE_ID: z.string().default('com.habitoliving.habito'),
+    // iOS bundle ids of the three apps, for VoIP (incoming call) pushes: the APNs topic is
+    // "<bundle id>.voip" and must match the app the callee uses. Empty = APNS_BUNDLE_ID.
+    APNS_BUNDLE_ID_RESIDENT: z.string().trim().default(''),
+    APNS_BUNDLE_ID_GUARD: z.string().trim().default(''),
+    APNS_BUNDLE_ID_ADMIN: z.string().trim().default(''),
     APNS_USE_SANDBOX: bool.default(true),
     PUSH_STRICT: bool.default(false),
     // Public origin of this API. The resident app's native Approve / Reject buttons
@@ -150,6 +155,12 @@ const apns = {
   privateKey: parsed.data.APNS_PRIVATE_KEY.replace(/\\n/g, '\n'),
   bundleId: parsed.data.APNS_BUNDLE_ID,
   useSandbox: parsed.data.APNS_USE_SANDBOX,
+  /** Bundle id of the app each role uses (VoIP topics). */
+  appBundleIds: {
+    RESIDENT: parsed.data.APNS_BUNDLE_ID_RESIDENT || parsed.data.APNS_BUNDLE_ID,
+    GUARD: parsed.data.APNS_BUNDLE_ID_GUARD || parsed.data.APNS_BUNDLE_ID,
+    SOCIETY_ADMIN: parsed.data.APNS_BUNDLE_ID_ADMIN || parsed.data.APNS_BUNDLE_ID,
+  } as Record<string, string>,
 };
 
 export const pushConfig = {

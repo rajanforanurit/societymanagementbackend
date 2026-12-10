@@ -1,5 +1,6 @@
 import { NotificationType, ProfileStatus, ResidentStatus, UserType } from '../../common/constants/enums';
 import { ApiError } from '../../common/utils/apiError';
+import { logger } from '../../common/utils/logger';
 import { escapeRegex, applyListFilters, paginate } from '../../common/utils/pagination';
 import { env } from '../../config/env';
 import { realtime, registerCallSignalHandler } from '../../realtime/socket';
@@ -7,9 +8,11 @@ import { AdminProfile } from '../admin/admin.model';
 import { User } from '../auth/auth.model';
 import { Guard } from '../guard/guard.model';
 import { notifyUsers } from '../notifications/notify.service';
+import { type CallEndKind, sendCallEndedPush, sendIncomingCallPush } from '../notifications/push.service';
 import { Resident } from '../resident/resident.model';
 import { Flat, Gate } from '../society/society.model';
 import { Call } from './call.model';
+import { signCallToken, verifyCallToken } from './call-token';
 
 type Role = 'RESIDENT' | 'GUARD' | 'SOCIETY_ADMIN';
 export interface Caller {
@@ -35,8 +38,32 @@ const ids = (c: any) => [String(c.callerId), String(c.calleeId)];
 // ICE servers (Cloudflare / coturn / static TURN) live in ice.service.ts.
 export { iceServers } from './ice.service';
 
-/** Android channel for incoming-call pushes; the apps create it with the ringtone sound. */
+/**
+ * Android channel of the old incoming-call notification. Calls now ring through the phone's
+ * own call screen (data-only push); this is only used for the iOS alert fallback.
+ */
 export const CALL_CHANNEL = 'habito_calls_v1';
+
+const idOrUndefined = (v: unknown) => (v ? String(v) : undefined);
+
+/** Stops the ringing on the callee's closed Android phones (no socket there). */
+function pushCallEnded(calleeId: unknown, callId: string, kind: CallEndKind) {
+  sendCallEndedPush([String(calleeId)], callId, kind).catch((err) =>
+    logger.warn('call_end_push_failed', { callId, error: (err as Error)?.message ?? String(err) }),
+  );
+}
+
+/** "Missed call" in the callee's inbox, with a push: for a call that timed out or was cancelled. */
+async function notifyMissed(call: any) {
+  await notifyUsers({
+    societyId: String(call.societyId),
+    userIds: [call.calleeId],
+    type: NotificationType.CALL,
+    title: 'Missed call',
+    body: `${call.callerName ?? 'Someone'} called you`,
+    data: { callId: String(call._id), kind: 'missed_call', route: 'calls' },
+  });
+}
 
 async function membership(societyId: string, userId: string, role: Role): Promise<{ label?: string } | null> {
   if (role === 'GUARD') {
@@ -58,9 +85,14 @@ async function membership(societyId: string, userId: string, role: Role): Promis
 export const callService = {
   async contacts(c: Caller, q: { role?: Role; search?: string; limit: number }) {
     const want = ALLOWED[c.role].filter((r) => !q.role || r === q.role);
-    const out: { userId: string; name: string; role: Role; label?: string }[] = [];
+    const out: { userId: string; name: string; role: Role; label?: string; avatarFileId?: string }[] = [];
     const rx = q.search ? new RegExp(escapeRegex(q.search), 'i') : undefined;
-    const name = async (uids: unknown[]) => new Map((await User.find({ _id: { $in: uids }, isActive: true, ...(rx ? { name: rx } : {}) }).select('name')).map((u: any) => [String(u._id), u.name as string]));
+    const name = async (uids: unknown[]) => {
+      const found: any[] = await User.find({ _id: { $in: uids }, isActive: true, ...(rx ? { name: rx } : {}) }).select('name avatarFileId');
+      found.forEach((u) => avatars.set(String(u._id), idOrUndefined(u.avatarFileId)));
+      return new Map(found.map((u) => [String(u._id), u.name as string]));
+    };
+    const avatars = new Map<string, string | undefined>();
 
     if (want.includes('SOCIETY_ADMIN')) {
       const rows: any[] = await AdminProfile.find({ societyId: c.societyId, status: ProfileStatus.ACTIVE }).limit(100);
@@ -87,17 +119,20 @@ export const callService = {
         out.push({ userId: uid, name: names.get(uid)!, role: 'RESIDENT', label: label.get(String(r.flatId)) });
       });
     }
-    return out.sort((a, b) => a.role.localeCompare(b.role) || a.name.localeCompare(b.name)).slice(0, q.limit);
+    return out
+      .map((o) => ({ ...o, avatarFileId: avatars.get(o.userId) }))
+      .sort((a, b) => a.role.localeCompare(b.role) || a.name.localeCompare(b.name))
+      .slice(0, q.limit);
   },
 
   async start(c: Caller, calleeId: string) {
     if (calleeId === c.userId) throw ApiError.badRequest('You cannot call yourself', 'CALL_SELF');
-    const callee: any = await User.findById(calleeId).select('name userType isActive');
+    const callee: any = await User.findById(calleeId).select('name userType isActive avatarFileId');
     if (!callee || !callee.isActive || !ALLOWED[c.role].includes(callee.userType)) throw ApiError.forbidden('You cannot call this person', 'CALL_NOT_ALLOWED');
     const calleeMember = await membership(c.societyId, calleeId, callee.userType);
     if (!calleeMember) throw ApiError.forbidden('You cannot call this person', 'CALL_NOT_ALLOWED');
     const callerMember = await membership(c.societyId, c.userId, c.role);
-    const me: any = await User.findById(c.userId).select('name');
+    const me: any = await User.findById(c.userId).select('name avatarFileId');
 
     const now = Date.now();
     const busy = await Call.exists({
@@ -109,22 +144,37 @@ export const callService = {
     });
     if (busy) throw ApiError.conflict('You or the other person is already on a call', 'CALL_BUSY');
 
-    const call: any = await Call.create({ societyId: c.societyId, callerId: c.userId, calleeId, callerRole: c.role, calleeRole: callee.userType, callerName: me?.name, callerLabel: callerMember?.label, calleeName: callee.name, calleeLabel: calleeMember.label });
-    const payload = { callId: String(call._id), callerId: c.userId, callerName: me?.name, callerRole: c.role, callerLabel: callerMember?.label, societyId: c.societyId, ringSeconds: env.CALL_RING_SECONDS };
-    realtime.toUser(calleeId, 'call:incoming', payload);
-    // Push so the phone rings when the app is in the background or closed. No inbox entry:
-    // a missed call gets one (expireOne); an answered call should not leave a notification.
-    await notifyUsers({
+    const call: any = await Call.create({
       societyId: c.societyId,
-      userIds: [calleeId],
-      type: NotificationType.CALL,
-      title: `Incoming call from ${me?.name ?? 'someone'}`,
-      body: callerMember?.label ? `${c.role === 'RESIDENT' ? 'Flat' : c.role === 'GUARD' ? 'Gate' : ''} ${callerMember.label}`.trim() : 'Tap to answer',
-      data: { ...payload, kind: 'incoming_call', route: 'call' },
-      skipInbox: true,
-      push: { urgent: true, channelId: CALL_CHANNEL, ttlSeconds: env.CALL_RING_SECONDS },
+      callerId: c.userId,
+      calleeId,
+      callerRole: c.role,
+      calleeRole: callee.userType,
+      callerName: me?.name,
+      callerLabel: callerMember?.label,
+      calleeName: callee.name,
+      calleeLabel: calleeMember.label,
+      callerAvatarFileId: me?.avatarFileId,
+      calleeAvatarFileId: callee.avatarFileId,
     });
-    setTimeout(() => void callService.expireOne(String(call._id)), ringMs() + 1000).unref();
+    const callId = String(call._id);
+    const callerAvatarFileId = idOrUndefined(me?.avatarFileId);
+    const payload = { callId, callerId: c.userId, callerName: me?.name, callerRole: c.role, callerLabel: callerMember?.label, callerAvatarFileId, societyId: c.societyId, ringSeconds: env.CALL_RING_SECONDS };
+    realtime.toUser(calleeId, 'call:incoming', payload);
+    // Push so the phone rings like a phone call when the app is in the background or closed
+    // (Android: data-only push -> the phone's call screen; iOS: VoIP push -> CallKit). No inbox
+    // entry: a missed call gets one; an answered call should not leave a notification.
+    sendIncomingCallPush(
+      calleeId,
+      callee.userType,
+      { ...payload, callerName: me?.name ?? 'Someone', callToken: signCallToken(callId, calleeId) },
+      {
+        title: `Incoming call from ${me?.name ?? 'someone'}`,
+        body: callerMember?.label ? `${c.role === 'RESIDENT' ? 'Flat' : c.role === 'GUARD' ? 'Gate' : ''} ${callerMember.label}`.trim() : 'Tap to answer',
+        channelId: CALL_CHANNEL,
+      },
+    ).catch((err) => logger.warn('call_push_failed', { callId, error: (err as Error)?.message ?? String(err) }));
+    setTimeout(() => void callService.expireOne(callId), ringMs() + 1000).unref();
     return call;
   },
 
@@ -174,6 +224,13 @@ export const callService = {
     if (!updated) return callService.load(c, id);
     const evt = { ACCEPTED: 'call:accepted', REJECTED: 'call:rejected', CANCELLED: 'call:cancelled', ENDED: 'call:ended' }[to];
     ids(updated).forEach((uid) => realtime.toUser(uid, evt, { callId: id, status: to, byUserId: c.userId }));
+    if (from === 'RINGING') {
+      // The call stopped ringing: stop it on the callee's other / closed phones too.
+      const kind: CallEndKind = to === 'ACCEPTED' ? 'call_answered' : to === 'REJECTED' ? 'call_rejected' : 'call_cancelled';
+      pushCallEnded(updated.calleeId, id, kind);
+      // Like a phone: a call the caller gave up on is a missed call for the callee.
+      if (to === 'CANCELLED') void notifyMissed(updated);
+    }
     return updated;
   },
 
@@ -181,7 +238,41 @@ export const callService = {
     const call: any = await Call.findOneAndUpdate({ _id: id, status: 'RINGING', createdAt: { $lt: new Date(Date.now() - ringMs()) } }, { $set: { status: 'MISSED', endedAt: new Date(), endReason: 'no_answer', signals: [] } }, { new: true }).setOptions({ skipTenantCheck: true });
     if (!call) return;
     ids(call).forEach((uid) => realtime.toUser(uid, 'call:missed', { callId: id, status: 'MISSED' }));
-    await notifyUsers({ societyId: String(call.societyId), userIds: [call.calleeId], type: NotificationType.CALL, title: 'Missed call', body: `${call.callerName ?? 'Someone'} called you`, data: { callId: id, kind: 'missed_call', route: 'calls' } });
+    pushCallEnded(call.calleeId, id, 'call_missed');
+    await notifyMissed(call);
+  },
+
+  /**
+   * The call, authorised by the call token from the incoming-call push instead of a login
+   * (see call-token.ts). Used by /api/v1/call-actions from the callee's lock screen.
+   */
+  async loadByToken(id: string, token: string | undefined) {
+    const call: any = await Call.findOne({ _id: id });
+    if (!call || !verifyCallToken(token, id, String(call.calleeId))) {
+      throw ApiError.unauthorized('This call link is not valid any more', 'CALL_TOKEN_INVALID');
+    }
+    return call;
+  },
+
+  async statusByToken(id: string, token: string | undefined) {
+    const call: any = await callService.loadByToken(id, token);
+    return { id, status: call.status as string };
+  },
+
+  /** Decline (or end) as the callee. A call that already moved on is not an error. */
+  async actByToken(id: string, token: string | undefined, to: 'REJECTED' | 'ENDED') {
+    const call: any = await callService.loadByToken(id, token);
+    const callee = { societyId: String(call.societyId), userId: String(call.calleeId) };
+    try {
+      const updated: any = await callService.transition(callee, id, to);
+      return { id, status: updated.status as string };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const latest: any = await callService.load(callee, id);
+        return { id, status: latest.status as string };
+      }
+      throw err;
+    }
   },
 
   async sweep() {

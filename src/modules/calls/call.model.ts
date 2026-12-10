@@ -15,6 +15,9 @@ export const Call = defineModel(
       callerLabel: String,
       calleeName: String,
       calleeLabel: String,
+      /** Profile photos at the time of the call, for the call screens (GET /files/:id). */
+      callerAvatarFileId: ref('File'),
+      calleeAvatarFileId: ref('File'),
       status: { type: String, enum: CALL_STATUSES, default: 'RINGING', index: true },
       answeredAt: Date,
       endedAt: Date,
