@@ -5,7 +5,7 @@ import http2 from 'node:http2';
 import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getMessaging, type Message } from 'firebase-admin/messaging';
 
-import { fcmConfigProblem, pushConfig } from '../../config/env';
+import { fcmConfigProblem, fcmConfigWarning, pushAppForRole, pushConfig, type PushApp, PUSH_APPS } from '../../config/env';
 import { logger } from '../../common/utils/logger';
 import { PushToken } from './push-token.model';
 
@@ -73,31 +73,119 @@ function base64url(input: string | Buffer): string {
 /** Android channel for approval requests; the resident app creates it at start-up. */
 export const GATE_APPROVAL_CHANNEL = 'habito_gate_approval_v1';
 
-let fcmAppInstance: App | null = null;
+const fcmAppInstances = new Map<string, App>();
 
-/** firebase-admin app for FCM, initialised once from the service-account env vars. */
-function fcmApp(): App {
-  if (fcmAppInstance) return fcmAppInstance;
-  const existing = getApps().find((a) => a.name === 'habito-push');
-  fcmAppInstance =
-    existing ??
+/**
+ * firebase-admin app for one Firebase project, initialised once from that project's service
+ * account. The resident, guard and admin apps are three Firebase projects, and FCM only
+ * accepts a token from the project that issued it ("SenderId mismatch" otherwise).
+ */
+function fcmApp(projectId: string): App {
+  const cached = fcmAppInstances.get(projectId);
+  if (cached) return cached;
+  const project = pushConfig.fcmProjects.find((p) => p.projectId === projectId);
+  if (!project) throw new Error(`No FCM service account for Firebase project "${projectId}"`);
+  const name = `habito-push-${projectId}`;
+  const app =
+    getApps().find((a) => a.name === name) ??
     initializeApp(
       {
-        credential: cert({
-          projectId: pushConfig.fcm.projectId,
-          clientEmail: pushConfig.fcm.clientEmail,
-          privateKey: pushConfig.fcm.privateKey,
-        }),
-        projectId: pushConfig.fcm.projectId,
+        credential: cert({ projectId: project.projectId, clientEmail: project.clientEmail, privateKey: project.privateKey }),
+        projectId: project.projectId,
       },
-      'habito-push',
+      name,
     );
-  return fcmAppInstance;
+  fcmAppInstances.set(projectId, app);
+  return app;
+}
+
+/** What the push senders need from a PushToken document. */
+interface TokenDoc {
+  token: string;
+  platform: string;
+  fcmProjectId?: string | null;
+  app?: PushApp | null;
+}
+
+/**
+ * Projects to try for a token, best guess first: the project the token is known to belong to,
+ * then the project of the app it was registered from (or of the callee's role), then the rest.
+ * Tokens registered by app builds older than this fix carry neither, so every project is tried
+ * once and the one that accepts the token is remembered on it.
+ */
+function projectsFor(t: TokenDoc, hint?: PushApp): string[] {
+  const order: (string | undefined)[] = [
+    t.fcmProjectId ?? undefined,
+    t.app ? pushConfig.fcmProjectIdFor(t.app) : undefined,
+    hint ? pushConfig.fcmProjectIdFor(hint) : undefined,
+    ...pushConfig.fcmProjects.map((p) => p.projectId),
+  ];
+  const known = new Set(pushConfig.fcmProjects.map((p) => p.projectId));
+  return [...new Set(order.filter((id): id is string => !!id && known.has(id)))];
+}
+
+function isSenderMismatch(code: string, message: string): boolean {
+  return (
+    code === 'messaging/mismatched-credential' ||
+    code === 'messaging/sender-id-mismatch' ||
+    /SenderId mismatch|SENDER_ID_MISMATCH|mismatched-credential/i.test(message)
+  );
+}
+
+/**
+ * Sends to one FCM token, trying the token's Firebase project first and the other configured
+ * projects when FCM answers "SenderId mismatch". The project that accepted the token is saved on
+ * it, so the next push goes straight there. A token is only reported dead (and purged) when a
+ * project that owns it says so, never because a wrong project rejected it.
+ */
+async function sendFcmToToken(t: TokenDoc, build: (token: string) => Message, hint?: PushApp): Promise<SendOutcome> {
+  const projects = projectsFor(t, hint);
+  if (!projects.length) return { ok: false, provider: 'fcm', error: 'FCM not configured' };
+  let last: SendOutcome | null = null;
+  let dead: SendOutcome | null = null;
+  let mismatches = 0;
+  for (const projectId of projects) {
+    const outcome = await sendFcmMessage(build(t.token), projectId);
+    if (outcome.ok) {
+      if (t.fcmProjectId !== projectId) rememberProject(t.token, projectId);
+      return outcome;
+    }
+    if (outcome.mismatch) {
+      mismatches++;
+      last = outcome;
+      continue;
+    }
+    if (outcome.unregistered && t.fcmProjectId !== projectId) {
+      // Not this token's known project: only trust "dead" once no other project takes it.
+      dead = outcome;
+      continue;
+    }
+    // Any other answer (dead token from its own project, quota, bad payload) is final:
+    // trying other projects would only add "mismatch" noise.
+    return outcome;
+  }
+  if (dead) return dead;
+  return {
+    ...(last ?? { ok: false, provider: 'fcm' }),
+    ok: false,
+    error:
+      mismatches === projects.length
+        ? `SenderId mismatch on every configured Firebase project (${projects.join(', ')}): set FCM_SERVICE_ACCOUNT_JSON_RESIDENT / _GUARD / _ADMIN to each app's own service account`
+        : last?.error,
+  };
+}
+
+function rememberProject(token: string, projectId: string) {
+  PushToken.updateOne({ token }, { $set: { fcmProjectId: projectId } }).catch((err: unknown) =>
+    logger.warn('push_token_project_save_failed', { error: (err as Error)?.message ?? String(err) }),
+  );
 }
 
 interface SendOutcome {
   ok: boolean;
   unregistered?: boolean;
+  /** FCM said the token belongs to a different Firebase project. */
+  mismatch?: boolean;
   provider?: string;
   status?: number;
   error?: string;
@@ -161,29 +249,29 @@ const FCM_DEAD_TOKEN_CODES = new Set([
   'messaging/invalid-registration-token',
 ]);
 
-async function sendFcm(token: string, msg: PushMessage): Promise<SendOutcome> {
+async function sendFcm(t: TokenDoc, msg: PushMessage, hint?: PushApp): Promise<SendOutcome> {
   const stringData = Object.fromEntries(
     Object.entries(msg.data ?? {}).map(([k, v]) => [k, String(v)]),
   );
-  return sendFcmMessage(buildFcmMessage(token, msg, stringData));
+  return sendFcmToToken(t, (token) => buildFcmMessage(token, msg, stringData), hint);
 }
 
-/** Sends a ready firebase-admin message and maps FCM errors (dead token, wrong project...). */
-async function sendFcmMessage(message: Message): Promise<SendOutcome> {
+/** Sends a ready firebase-admin message through one project and maps FCM errors (dead token, wrong project...). */
+async function sendFcmMessage(message: Message, projectId: string): Promise<SendOutcome> {
   try {
-    await getMessaging(fcmApp()).send(message);
+    await getMessaging(fcmApp(projectId)).send(message);
     return { ok: true, provider: 'fcm', status: 200 };
   } catch (err) {
     const e = err as { code?: string; errorInfo?: { code?: string }; message?: string };
     const code = e?.code ?? e?.errorInfo?.code ?? '';
+    const message_ = e?.message ?? String(err);
+    if (isSenderMismatch(code, message_)) {
+      return { ok: false, mismatch: true, provider: 'fcm', error: `${code || 'fcm-error'} (${projectId}): ${message_}` };
+    }
     if (FCM_DEAD_TOKEN_CODES.has(code)) {
       return { ok: false, unregistered: true, provider: 'fcm', error: code };
     }
-    const hint =
-      code === 'messaging/mismatched-credential' || /SenderId mismatch/i.test(e?.message ?? '')
-        ? ' (the service account is from a different Firebase project than the app\'s google-services.json)'
-        : '';
-    return { ok: false, provider: 'fcm', error: `${code || 'fcm-error'}: ${e?.message ?? String(err)}${hint}` };
+    return { ok: false, provider: 'fcm', error: `${code || 'fcm-error'} (${projectId}): ${message_}` };
   }
 }
 
@@ -298,7 +386,7 @@ export async function sendPushToUsers(
   }
 
   // VoIP tokens only take incoming-call pushes (sendIncomingCallPush).
-  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: { $ne: 'IOS_VOIP' } }).select('token platform')) as any[];
+  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: { $ne: 'IOS_VOIP' } }).select('token platform fcmProjectId app')) as any[];
   if (!tokens.length) {
     lastSend = { at: new Date().toISOString(), attempted: 0, delivered: 0, failed: 0, errors: ['No registered device for the target user(s): the app never sent its push token after login.'] };
     return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: false };
@@ -307,8 +395,8 @@ export async function sendPushToUsers(
   const results = await Promise.allSettled(
     tokens.map(async (t: any) => {
       const platform = String(t.platform);
-      if (platform === 'IOS') return sendIos(t.token, msg);
-      if (pushConfig.fcmEnabled) return sendFcm(t.token, msg);
+      if (platform === 'IOS') return sendIos(t, msg);
+      if (pushConfig.fcmEnabled) return sendFcm(t, msg);
       return { ok: false as const, provider: 'none', error: 'FCM not configured' };
     }),
   );
@@ -321,9 +409,10 @@ export async function sendPushToUsers(
  * FCM token with BadDeviceToken, and the token would then be purged, so configuring APNs
  * (needed for VoIP call pushes) must not reroute FCM tokens.
  */
-function sendIos(token: string, msg: PushMessage): Promise<SendOutcome> {
+function sendIos(t: TokenDoc, msg: PushMessage, hint?: PushApp): Promise<SendOutcome> {
+  const token = t.token;
   if (pushConfig.apnsEnabled && looksLikeApnsDeviceToken(token)) return sendApns(token, msg);
-  if (pushConfig.fcmEnabled) return sendFcm(token, msg);
+  if (pushConfig.fcmEnabled) return sendFcm(t, msg, hint);
   if (pushConfig.apnsEnabled) return sendApns(token, msg);
   return Promise.resolve({ ok: false, provider: 'none', error: 'iOS push not configured' });
 }
@@ -445,7 +534,7 @@ export async function sendIncomingCallPush(
     warnOnce();
     return { attempted: 0, delivered: 0, failed: 0, purged: 0, skipped: true };
   }
-  const all = (await PushToken.find({ userId: calleeId }).select('token platform')) as any[];
+  const all = (await PushToken.find({ userId: calleeId }).select('token platform fcmProjectId app')) as any[];
   const hasVoip = pushConfig.apnsEnabled && all.some((t) => String(t.platform) === 'IOS_VOIP');
   const tokens = all.filter((t) => {
     const platform = String(t.platform);
@@ -461,21 +550,28 @@ export async function sendIncomingCallPush(
   const data = incomingCallData(p);
   const ttlMs = Math.max(5, p.ringSeconds) * 1000;
   const bundleId = pushConfig.apns.appBundleIds[calleeRole] || pushConfig.apns.bundleId;
+  const hint = pushAppForRole(calleeRole);
   const results = await Promise.allSettled(
     tokens.map(async (t: any): Promise<SendOutcome> => {
       const platform = String(t.platform);
       if (platform === 'IOS_VOIP') return sendApnsVoip(t.token, `${bundleId}.voip`, { aps: {}, ...data }, p.ringSeconds);
       if (platform === 'IOS') {
-        return sendIos(t.token, { title: fallback.title, body: fallback.body, data, channelId: fallback.channelId, urgent: true, ttlSeconds: p.ringSeconds });
+        return sendIos(t, { title: fallback.title, body: fallback.body, data, channelId: fallback.channelId, urgent: true, ttlSeconds: p.ringSeconds }, hint);
       }
       if (!pushConfig.fcmEnabled) return { ok: false, provider: 'none', error: 'FCM not configured' };
-      return sendFcmMessage({
-        token: t.token,
-        data,
-        // The collapse key lets a later "call ended" push replace this one if the phone was
-        // offline, so it never rings for a call that is already over.
-        android: { priority: 'high', ttl: ttlMs, collapseKey: `call_${p.callId}` },
-      });
+      return sendFcmToToken(
+        t,
+        (token) => ({
+          token,
+          // sentAt lets the phone tell a delayed push from a live call without trusting its own clock.
+          data: { ...data, sentAt: String(Date.now()) },
+          // Data-only + high priority: wakes the app's FCM receiver even when the app is closed and
+          // the phone is dozing. The collapse key lets a later "call ended" push replace this one
+          // if the phone was offline, so it never rings for a call that is already over.
+          android: { priority: 'high', ttl: ttlMs, collapseKey: `call_${p.callId}` },
+        }),
+        hint,
+      );
     }),
   );
   return settle(tokens, results);
@@ -489,15 +585,15 @@ export async function sendCallEndedPush(userIds: string[], callId: string, kind:
   if (!pushConfig.fcmEnabled) return;
   const unique = [...new Set(userIds.map(String))];
   if (!unique.length) return;
-  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: 'ANDROID' }).select('token platform')) as any[];
+  const tokens = (await PushToken.find({ userId: { $in: unique }, platform: 'ANDROID' }).select('token platform fcmProjectId app')) as any[];
   if (!tokens.length) return;
   const results = await Promise.allSettled(
     tokens.map((t: any) =>
-      sendFcmMessage({
-        token: t.token,
+      sendFcmToToken(t, (token) => ({
+        token,
         data: { kind, callId },
         android: { priority: 'high', ttl: 60_000, collapseKey: `call_${callId}` },
-      }),
+      })),
     ),
   );
   await settle(tokens, results);
@@ -576,6 +672,11 @@ export function publicPushStatus() {
     apnsEnabled: pushConfig.apnsEnabled,
     // Not secret (it is inside every APK). Must equal "project_id" in the app's google-services.json.
     fcmProjectId: pushConfig.fcm.projectId || null,
+    // One entry per Firebase project the backend can send through, and the apps it serves.
+    fcmProjects: pushConfig.fcmProjects.map((p) => ({ projectId: p.projectId, apps: p.apps })),
+    // Apps whose own Firebase project has no service account here (their phones ring only while the app is open).
+    appsWithoutFcmKey: PUSH_APPS.filter((a) => !pushConfig.fcmProjects.some((p) => p.apps.includes(a))),
+    warning: fcmConfigWarning || null,
     problem:
       fcmConfigProblem ||
       (!pushConfig.fcmEnabled

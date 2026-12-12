@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { UserType } from '../../common/constants/enums';
 import { ModuleRouter } from '../../common/openapi/router';
 import { created, ok } from '../../common/responses/respond';
-import { PushPlatforms, PushToken } from './push-token.model';
+import { PushApps, PushPlatforms, PushToken } from './push-token.model';
 import { pushHealth } from './push.service';
 
 const registerBody = z.object({
@@ -12,6 +12,10 @@ const registerBody = z.object({
   deviceId: z.string().trim().max(128).optional(),
   deviceName: z.string().trim().max(128).optional(),
   appVersion: z.string().trim().max(32).optional(),
+  // Firebase project id of the app (Firebase.app().options.projectId) and which app this is,
+  // so the backend sends through the matching project's service account.
+  fcmProjectId: z.string().trim().min(1).max(128).optional(),
+  app: z.enum(PushApps).optional(),
 });
 
 const removeBody = z.object({
@@ -48,6 +52,10 @@ pushTokenRouter
             deviceName: body.deviceName,
             appVersion: body.appVersion,
             lastSeenAt: new Date(),
+            // Only overwrite what the app sent: older builds send neither, and the project the
+            // backend learned from a successful send must survive their re-registrations.
+            ...(body.fcmProjectId ? { fcmProjectId: body.fcmProjectId } : {}),
+            ...(body.app ? { app: body.app } : {}),
           },
         },
         { upsert: true },
