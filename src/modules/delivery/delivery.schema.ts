@@ -11,6 +11,7 @@ export const deliveryItem = entity({
   deliveryType: z.enum(vals(DeliveryType)),
   agentName: z.string(),
   agentMobile: z.string().optional(),
+  photoFileId: objectId.optional(),
   status: z.enum(vals(DeliveryStatus)),
   leaveAtGate: z.boolean(),
   parcelReceivedAt: dateTime.optional(),

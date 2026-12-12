@@ -7,6 +7,7 @@ import { Flat, Society } from '../society/society.model';
 import { realtime } from '../../realtime/socket';
 import { Delivery } from './delivery.model';
 import { requestGateApproval, resolveGateApproval } from '../gate-approvals/gate-approval.push';
+import { File } from '../files/files.model';
 
 type Guardish = { societyId: string; userId: string; gateId?: string };
 const hash = (otp: string, id: string) => sha256(`${otp}:${id}`);
@@ -21,6 +22,15 @@ export const deliveryService = {
   async register(a: Guardish, input: any) {
     const flat: any = await Flat.findOne({ _id: input.flatId, societyId: a.societyId });
     if (!flat) throw ApiError.notFound('Flat not found');
+    if (input.photoFileId && !(await File.exists({
+      _id: input.photoFileId,
+      societyId: a.societyId,
+      uploadedBy: a.userId,
+      purpose: 'VISITOR',
+      mimeType: /^image\//,
+    }))) {
+      throw ApiError.badRequest('Select a delivery photo uploaded from your account', 'INVALID_DELIVERY_PHOTO');
+    }
     const policy: any = ((await Society.findById(a.societyId).select('settings.visitorPolicy')) as any)?.settings?.visitorPolicy ?? {};
     const pref = flat.deliveryPreference ?? {};
     const auto = pref.autoApprove === true || policy.deliveryApprovalRequired === false;

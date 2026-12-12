@@ -6,11 +6,13 @@ import { env } from '../../config/env';
 import { realtime, registerCallSignalHandler } from '../../realtime/socket';
 import { AdminProfile } from '../admin/admin.model';
 import { User } from '../auth/auth.model';
+import { DomesticHelp, ServiceProvider } from '../domestic-help/domestic.model';
 import { Guard } from '../guard/guard.model';
 import { notifyUsers } from '../notifications/notify.service';
 import { type CallEndKind, sendCallEndedPush, sendIncomingCallPush } from '../notifications/push.service';
 import { Resident } from '../resident/resident.model';
 import { Flat, Gate } from '../society/society.model';
+import { Staff, Vendor } from '../staff/staff.model';
 import { Call } from './call.model';
 import { signCallToken, verifyCallToken } from './call-token';
 
@@ -25,7 +27,7 @@ export interface Caller {
 
 const ALLOWED: Record<Role, Role[]> = {
   RESIDENT: ['GUARD', 'SOCIETY_ADMIN'],
-  GUARD: ['SOCIETY_ADMIN', 'RESIDENT'],
+  GUARD: ['SOCIETY_ADMIN', 'GUARD', 'RESIDENT'],
   SOCIETY_ADMIN: ['RESIDENT', 'GUARD'],
 };
 const MAX_CALL_MS = 2 * 3600 * 1000;
@@ -104,7 +106,7 @@ export const callService = {
       const names = await name(rows.map((r) => r.userId));
       const gates: any[] = await Gate.find({ societyId: c.societyId, _id: { $in: rows.map((r) => r.gateId) } }).select('name');
       const gateName = new Map(gates.map((g) => [String(g._id), g.name]));
-      rows.forEach((r) => names.has(String(r.userId)) && out.push({ userId: String(r.userId), name: names.get(String(r.userId))!, role: 'GUARD', label: gateName.get(String(r.gateId)) }));
+      rows.forEach((r) => names.has(String(r.userId)) && String(r.userId) !== c.userId && out.push({ userId: String(r.userId), name: names.get(String(r.userId))!, role: 'GUARD', label: gateName.get(String(r.gateId)) }));
     }
     if (want.includes('RESIDENT')) {
       const rows: any[] = await Resident.find({ societyId: c.societyId, status: ResidentStatus.APPROVED, residentType: { $ne: 'FAMILY_MEMBER' } }).limit(500);
@@ -123,6 +125,40 @@ export const callService = {
       .map((o) => ({ ...o, avatarFileId: avatars.get(o.userId) }))
       .sort((a, b) => a.role.localeCompare(b.role) || a.name.localeCompare(b.name))
       .slice(0, q.limit);
+  },
+
+  async guardStaff(c: Caller, q: { search?: string; limit: number }) {
+    const filter = {
+      societyId: c.societyId,
+      ...(q.search ? { name: new RegExp(escapeRegex(q.search), 'i') } : {}),
+    };
+    const projections = 'name mobile photoFileId staffType helpType workType category contactPerson';
+    const [admins, guards, staff, helpers, providers, vendors] = await Promise.all([
+      callService.contacts(c, { ...q, role: 'SOCIETY_ADMIN' }),
+      callService.contacts(c, { ...q, role: 'GUARD' }),
+      Staff.find({ ...filter, status: 'ACTIVE' }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
+      DomesticHelp.find({
+        ...filter,
+        $or: [{ status: 'VERIFIED' }, { helpType: 'MAID', status: 'PENDING_VERIFICATION', allowPendingGateAttendance: true }],
+      }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
+      ServiceProvider.find({ ...filter, status: 'ACTIVE' }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
+      Vendor.find({ ...filter, status: 'ACTIVE' }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
+    ]);
+    const entry = (record: any, role: string, label?: string) => ({
+      id: String(record._id),
+      name: record.name as string,
+      role,
+      label,
+      phone: record.mobile as string | undefined,
+      avatarFileId: idOrUndefined(record.photoFileId),
+    });
+    return [
+      ...[...admins, ...guards].map((account) => ({ ...account, id: account.userId })),
+      ...staff.map((record) => entry(record, record.staffType ?? 'STAFF')),
+      ...helpers.map((record) => entry(record, record.helpType ?? 'DOMESTIC_HELP', record.workType)),
+      ...providers.map((record) => entry(record, 'SERVICE_PROVIDER', record.category)),
+      ...vendors.map((record) => entry(record, 'VENDOR', record.contactPerson ?? record.category)),
+    ].sort((a, b) => a.name.localeCompare(b.name)).slice(0, q.limit);
   },
 
   async start(c: Caller, calleeId: string) {
