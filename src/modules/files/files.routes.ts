@@ -52,6 +52,7 @@ filesRouter.router.get('/:id', authenticate, requireRoles(ROLES), requireSociety
       req.auth.role === UserType.RESIDENT ? req.auth.flatIds : [],
       isGuard && req.auth.features.domesticHelp !== false,
       isGuard && req.auth.features.delivery !== false,
+      isGuard,
     );
     if (!fs.existsSync(fullPath)) throw new Error('missing file on disk');
     res.setHeader('Content-Type', file.mimeType);

@@ -6,7 +6,7 @@ import { env } from '../../config/env';
 import { realtime, registerCallSignalHandler } from '../../realtime/socket';
 import { AdminProfile } from '../admin/admin.model';
 import { User } from '../auth/auth.model';
-import { DomesticHelp, ServiceProvider } from '../domestic-help/domestic.model';
+import { DomesticHelp, helpTypeLabel, ServiceProvider } from '../domestic-help/domestic.model';
 import { Guard } from '../guard/guard.model';
 import { notifyUsers } from '../notifications/notify.service';
 import { type CallEndKind, sendCallEndedPush, sendIncomingCallPush } from '../notifications/push.service';
@@ -144,10 +144,11 @@ export const callService = {
       ServiceProvider.find({ ...filter, status: 'ACTIVE' }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
       Vendor.find({ ...filter, status: 'ACTIVE' }).sort({ name: 1 }).limit(q.limit).select(projections).lean(),
     ]);
-    const entry = (record: any, role: string, label?: string) => ({
+    const entry = (record: any, role: string, label?: string, roleLabel?: string) => ({
       id: String(record._id),
       name: record.name as string,
       role,
+      roleLabel,
       label,
       phone: record.mobile as string | undefined,
       avatarFileId: idOrUndefined(record.photoFileId),
@@ -155,7 +156,8 @@ export const callService = {
     return [
       ...[...admins, ...guards].map((account) => ({ ...account, id: account.userId })),
       ...staff.map((record) => entry(record, record.staffType ?? 'STAFF')),
-      ...helpers.map((record) => entry(record, record.helpType ?? 'DOMESTIC_HELP', record.workType)),
+      // helpType stays MAID; roleLabel shows it as "Daily Help".
+      ...helpers.map((record) => entry(record, record.helpType ?? 'DOMESTIC_HELP', record.workType, helpTypeLabel(record.helpType))),
       ...providers.map((record) => entry(record, 'SERVICE_PROVIDER', record.category)),
       ...vendors.map((record) => entry(record, 'VENDOR', record.contactPerson ?? record.category)),
     ].sort((a, b) => a.name.localeCompare(b.name)).slice(0, q.limit);
