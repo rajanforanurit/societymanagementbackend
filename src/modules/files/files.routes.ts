@@ -43,7 +43,16 @@ registerOperation({ method: 'post', path: '/api/v1/files', tag: 'Files', summary
 
 filesRouter.router.get('/:id', authenticate, requireRoles(ROLES), requireSociety, validate({ params: idParam }), async (req: Request, res: Response, next) => {
   try {
-    const { file, fullPath } = await resolveFile(req.auth.societyId!, req.auth.userId, req.valid.params.id, req.auth.role === UserType.SOCIETY_ADMIN, req.auth.role === UserType.RESIDENT ? req.auth.flatIds : [], req.auth.role === UserType.GUARD && req.auth.features.domesticHelp !== false);
+    const isGuard = req.auth.role === UserType.GUARD;
+    const { file, fullPath } = await resolveFile(
+      req.auth.societyId!,
+      req.auth.userId,
+      req.valid.params.id,
+      req.auth.role === UserType.SOCIETY_ADMIN,
+      req.auth.role === UserType.RESIDENT ? req.auth.flatIds : [],
+      isGuard && req.auth.features.domesticHelp !== false,
+      isGuard && req.auth.features.delivery !== false,
+    );
     if (!fs.existsSync(fullPath)) throw new Error('missing file on disk');
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');

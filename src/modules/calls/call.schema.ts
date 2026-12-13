@@ -17,6 +17,7 @@ export const signalsItem = z.object({
 });
 
 export const contactItem = z.object({ userId: objectId, name: z.string(), role: z.enum(['RESIDENT', 'GUARD', 'SOCIETY_ADMIN']), label: z.string().optional(), avatarFileId: objectId.optional() });
+export const staffContactItem = contactItem.extend({ id: objectId, userId: objectId.optional(), role: z.string(), phone: z.string().optional() });
 export const callItem = entity({
   callerId: objectId,
   calleeId: objectId,
