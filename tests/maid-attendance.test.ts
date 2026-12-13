@@ -35,19 +35,26 @@ test('a backdated mark counts on its selected society day alongside legacy entri
   assert.equal(dates.has('2026-11-09'), false);
 });
 
-test('admin and guard creation require the profile, working hours and a property', () => {
+test('admin and guard creation require the profile, a 10-digit mobile, working hours and a property', () => {
   const property = '64f1c0a2b3c4d5e6f7a8b9c0';
   const profile = {
     name: 'Mina Sharma',
+    mobile: '9876543210',
     photoFileId: '64f1c0a2b3c4d5e6f7a8b9c1',
     workType: 'Cleaning',
     workingHours: { start: '09:00', end: '11:30' },
     flatIds: [property],
   };
+  const { photoFileId: _photo, ...withoutPhoto } = profile;
   for (const role of ['admin', 'guard']) {
     const add = operation('post', `${role}/domestic-help/maids`);
     assert.deepEqual(add.body!.parse(profile), profile);
-    assert.equal(add.body!.safeParse({ ...profile, photoFileId: undefined }).success, false);
+    // The photo is optional; the mobile number is required and must be exactly 10 digits.
+    assert.deepEqual(add.body!.parse(withoutPhoto), withoutPhoto);
+    assert.equal(add.body!.safeParse({ ...profile, mobile: undefined }).success, false);
+    for (const mobile of ['98765 43210', '+919876543210', '987654321', '98765432101', '5876543210', '98765abcde']) {
+      assert.equal(add.body!.safeParse({ ...profile, mobile }).success, false, mobile);
+    }
     assert.equal(add.body!.safeParse({ ...profile, flatIds: [] }).success, false);
     assert.equal(add.body!.safeParse({ ...profile, workingHours: undefined }).success, false);
     if (role === 'admin') assert.deepEqual(add.permissions, ['domestic-help:manage']);
@@ -68,4 +75,7 @@ test('legacy maid codes are hidden while other staff keep their entry code', () 
   assert.equal(maid.toJSON().id, String(maid._id));
   assert.equal(maid.toJSON().code, undefined);
   assert.equal(driver.toJSON().code, '002345');
+  // MAID stays the stored type but is shown as Daily Help.
+  assert.equal(maid.toJSON().helpTypeLabel, 'Daily Help');
+  assert.equal(driver.toJSON().helpTypeLabel, 'Driver');
 });
