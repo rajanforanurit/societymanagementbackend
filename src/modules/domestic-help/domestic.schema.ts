@@ -5,12 +5,14 @@ import { dateOnly, dateTime, hhmm, idList, listQuery, mobile, money, objectId } 
 
 const hType = z.enum(vals(DomesticHelpType));
 export const registerHelpBody = z.object({ name: z.string().trim().min(2).max(120), mobile, helpType: hType, photoFileId: objectId.optional(), idProofFileId: objectId.optional(), flatId: objectId.optional(), salaryMonthly: money.optional() });
-export const registerMaidBody = registerHelpBody.pick({ name: true, mobile: true, flatId: true }).extend({ photoFileId: objectId });
+export const registerMaidBody = registerHelpBody.pick({ name: true, mobile: true, flatId: true }).extend({ photoFileId: objectId.optional() });
 export const hireBody = z.object({ flatId: objectId.optional(), salaryMonthly: money.optional() });
 export const helpItem = entity({
   name: z.string(),
   mobile: z.string().optional(),
   helpType: hType,
+  /** Display name of helpType: MAID is shown as "Daily Help". */
+  helpTypeLabel: z.string(),
   status: z.enum(vals(DomesticHelpStatus)),
   code: z.string().optional(),
   photoFileId: objectId.optional(),
@@ -18,7 +20,7 @@ export const helpItem = entity({
   ratingAvg: z.number(),
   ratingCount: z.number().int(),
 });
-export const helpDirectoryItem = z.object({ id: objectId, name: z.string(), helpType: hType, ratingAvg: z.number(), ratingCount: z.number().int() });
+export const helpDirectoryItem = z.object({ id: objectId, name: z.string(), helpType: hType, helpTypeLabel: z.string(), ratingAvg: z.number(), ratingCount: z.number().int() });
 export const helpQuery = listQuery.extend({ status: z.enum(vals(DomesticHelpStatus)).optional(), helpType: hType.optional() });
 export const directoryQuery = listQuery.extend({ helpType: hType.optional() });
 export const verifyHelpBody = z.object({ decision: z.enum(['VERIFY', 'REJECT', 'SUSPEND']), reason: z.string().max(300).optional() });
@@ -51,11 +53,14 @@ export const reviewItem = entity({ providerId: objectId, userId: objectId, ratin
 export const guardHelpVerifyBody = z.object({ code: z.string().regex(/^\d{6}$/) });
 export const guardHelpGateBody = z.object({ code: z.string().regex(/^\d{6}$/) });
 export const unauthorizedReportBody = z.object({ helpId: objectId.optional(), name: z.string().max(120).optional(), flatId: objectId.optional(), description: z.string().trim().min(5).max(500) });
-export const guardHelpView = z.object({ id: objectId, name: z.string(), helpType: hType, status: z.enum(vals(DomesticHelpStatus)), assignedFlats: z.array(z.object({ flatId: objectId, flatLabel: z.string().optional() })), checkedIn: z.boolean() });
+export const guardHelpView = z.object({ id: objectId, name: z.string(), helpType: hType, helpTypeLabel: z.string(), status: z.enum(vals(DomesticHelpStatus)), assignedFlats: z.array(z.object({ flatId: objectId, flatLabel: z.string().optional() })), checkedIn: z.boolean() });
 const maidHours = z.object({ start: hhmm, end: hhmm }).refine(({ start, end }) => start !== end, 'Start and end times must differ');
 const maidProfile = z.object({
   name: registerHelpBody.shape.name,
-  photoFileId: objectId,
+  /** Required 10-digit mobile number of the Daily Help. */
+  mobile,
+  /** Optional photo (upload with purpose DOMESTIC_HELP first). */
+  photoFileId: objectId.optional(),
   workType: z.string().trim().min(2).max(80),
   workingHours: maidHours,
 });
@@ -68,6 +73,8 @@ const maidPropertyChanges = z.strictObject({
 }, 'A property cannot be both added and removed');
 export const staffMaidCreateBody = maidProfile.extend({ flatIds: idList.min(1) }).strict();
 export const adminMaidUpdateBody = maidProfile.partial().extend({
+  /** A file id sets the photo, null removes it. */
+  photoFileId: objectId.nullable().optional(),
   properties: maidPropertyChanges.optional(),
   status: z.enum(['VERIFIED', 'SUSPENDED']).optional(),
 }).strict();
@@ -75,6 +82,7 @@ export const guardMaidPropertiesBody = maidPropertyChanges;
 export const maidPropertyItem = z.object({ flatId: objectId, flatLabel: z.string() });
 export const staffMaidItem = maidProfile.partial().required({ name: true }).extend({
   id: objectId,
+  mobile: z.string().optional(),
   workType: z.string(),
   status: z.enum(vals(DomesticHelpStatus)),
   flats: z.array(maidPropertyItem),

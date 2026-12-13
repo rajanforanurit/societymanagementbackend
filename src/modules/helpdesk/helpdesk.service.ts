@@ -1,6 +1,7 @@
 import { ApiError } from '../../common/utils/apiError';
 import { createCrudService } from '../../common/services/crud.service';
 import { oid } from '../../common/utils/objectId';
+import { mobileMatch } from '../../common/utils/phone';
 import { realtime } from '../../realtime/socket';
 import { normalizeMobile } from '../auth/auth.service';
 import { HelpdeskContact } from './helpdesk.model';
@@ -22,7 +23,7 @@ export const helpdeskService = {
   ...base,
   async create(societyId: string, actorId: string | undefined, data: Record<string, any>) {
     const body = clean(data);
-    if (await HelpdeskContact.exists({ societyId, mobile: body.mobile, category: body.category })) throw ApiError.conflict('This person is already listed in that category', 'HELPDESK_DUPLICATE');
+    if (await HelpdeskContact.exists({ societyId, mobile: mobileMatch(body.mobile), category: body.category })) throw ApiError.conflict('This person is already listed in that category', 'HELPDESK_DUPLICATE');
     const doc = await base.create(societyId, actorId, body);
     changed(societyId, 'created', String((doc as any)._id));
     return doc;

@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { ApiError } from '../../common/utils/apiError';
 import { oid } from '../../common/utils/objectId';
 import { applyListFilters, ListQuery, paginate } from '../../common/utils/pagination';
+import { mobileMatch } from '../../common/utils/phone';
+import { normalizeMobile } from '../auth/auth.service';
 import { Flat } from '../society/society.model';
-import { DomesticHelp, guardMaidFilter } from './domestic.model';
+import { assertStaffMobileFree } from '../staff/staff-mobile';
+import { DomesticHelp, guardMaidFilter, helpTypeLabel } from './domestic.model';
 import { adminMaidUpdateBody, staffMaidCreateBody } from './domestic.schema';
 import { GateActor, maidRosterChanged, societyAttendanceClock, validateMaidPhoto } from './domestic.service';
 
@@ -14,6 +17,8 @@ type UpdateMaid = z.infer<typeof adminMaidUpdateBody>;
 const maidView = (maid: any) => ({
   id: String(maid._id),
   name: maid.name,
+  mobile: maid.mobile || undefined,
+  helpTypeLabel: helpTypeLabel(maid.helpType),
   photoFileId: maid.photoFileId ? String(maid.photoFileId) : undefined,
   workType: maid.workType ?? 'Domestic help',
   workingHours: maid.workingHours?.start ? { start: maid.workingHours.start, end: maid.workingHours.end } : undefined,
@@ -34,7 +39,7 @@ export const maidService = {
   async list(societyId: string, query: ListQuery, guard: boolean) {
     const filters = guard ? guardMaidFilter : { helpType: 'MAID' };
     const [page, clock] = await Promise.all([
-      paginate(DomesticHelp, applyListFilters({ societyId, ...filters }, query, ['name', 'workType']), query, { defaultSort: 'name', sortable: ['name'] }),
+      paginate(DomesticHelp, applyListFilters({ societyId, ...filters }, query, ['name', 'workType', 'mobile']), query, { defaultSort: 'name', sortable: ['name'] }),
       societyAttendanceClock(societyId),
     ]);
     return { items: page.items.map(maidView), totalPages: page.meta.totalPages, today: clock.dateOf(new Date()) };
@@ -43,21 +48,32 @@ export const maidService = {
     const flats = await Flat.find({ societyId }).select('label').sort({ label: 1 }).lean();
     return flats.map((flat) => ({ flatId: String(flat._id), flatLabel: flat.label }));
   },
-  async create(actor: GateActor, { flatIds, ...profile }: CreateMaid) {
+  async create(actor: GateActor, { flatIds, ...input }: CreateMaid) {
     const { societyId, userId } = actor;
-    const [, flats] = await Promise.all([validateMaidPhoto(actor, profile.photoFileId), assignments(societyId, flatIds)]);
-    // The form reuses the uploaded photo ID if a save has to be retried.
-    const key = { societyId, staffRegistrationPhotoId: profile.photoFileId };
+    const profile = { ...input, mobile: normalizeMobile(input.mobile) };
+    // A save the app retries after a lost response finds the record it already made.
+    const retried = () => DomesticHelp.findOne({
+      societyId, helpType: 'MAID', registeredBy: userId, name: profile.name, mobile: mobileMatch(profile.mobile),
+      createdAt: { $gte: new Date(Date.now() - 10 * 60_000) },
+    });
+    const earlier = await retried();
+    if (earlier) return maidView(earlier);
+    const [, , flats] = await Promise.all([
+      assertStaffMobileFree(societyId, profile.mobile),
+      profile.photoFileId ? validateMaidPhoto(actor, profile.photoFileId) : undefined,
+      assignments(societyId, flatIds),
+    ]);
+    const key = profile.photoFileId ? { staffRegistrationPhotoId: profile.photoFileId } : {};
     let maid;
     try {
       maid = await DomesticHelp.create({
-        ...profile, ...key, registeredBy: userId, createdBy: userId, helpType: 'MAID',
+        ...profile, ...key, societyId, registeredBy: userId, createdBy: userId, helpType: 'MAID',
         status: 'VERIFIED', verifiedBy: userId, verifiedAt: new Date(), flats,
       });
     } catch (error) {
       if ((error as { code?: number }).code !== 11000) throw error;
-      maid = await DomesticHelp.findOne(key);
-      if (!maid) throw error;
+      maid = await retried();
+      if (!maid) throw ApiError.conflict('This mobile number is already registered to a Daily Help', 'MOBILE_EXISTS');
     }
     maidRosterChanged(societyId);
     return maidView(maid);
@@ -66,8 +82,16 @@ export const maidService = {
     const { societyId, userId } = actor;
     const filter = { societyId, _id: id, ...(guard ? guardMaidFilter : { helpType: 'MAID' }) };
     if (profile.photoFileId) await validateMaidPhoto(actor, profile.photoFileId);
+    if (profile.mobile) {
+      profile.mobile = normalizeMobile(profile.mobile);
+      await assertStaffMobileFree(societyId, profile.mobile, { helpId: id });
+    }
     const set: Record<string, unknown> = {
-      ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { $literal: key === 'photoFileId' ? oid(value as string) : value }])),
+      ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [
+        key,
+        // photoFileId: null removes the photo.
+        key === 'photoFileId' ? (value === null ? '$$REMOVE' : { $literal: oid(value as string) }) : { $literal: value },
+      ])),
       updatedBy: oid(userId),
     };
     if (profile.status === 'VERIFIED') {
@@ -87,7 +111,7 @@ export const maidService = {
       };
     }
     const maid = await DomesticHelp.findOneAndUpdate(filter, [{ $set: set }], { new: true, updatePipeline: true });
-    if (!maid) throw ApiError.notFound('Maid not found or unavailable');
+    if (!maid) throw ApiError.notFound('Daily Help not found or unavailable');
     maidRosterChanged(societyId);
     return maidView(maid);
   },

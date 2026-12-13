@@ -49,6 +49,8 @@ export const Vendor = defineModel(
       mobile: { type: String, required: true },
       email: String,
       gstin: String,
+      /** Optional photo or company logo, set by the society admin. */
+      photoFileId: ref('File'),
       verified: { type: Boolean, default: false },
       status: { type: String, enum: ['ACTIVE', 'INACTIVE'], default: 'ACTIVE' },
       rating: { type: Number, default: 0 },

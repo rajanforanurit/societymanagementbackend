@@ -5,7 +5,9 @@ import { crudRoutes } from '../../common/openapi/crudRoutes';
 import { ModuleRouter } from '../../common/openapi/router';
 import { created, ok, paged } from '../../common/responses/respond';
 import { crudController } from '../../common/services/crud.controller';
+import { ApiError } from '../../common/utils/apiError';
 import { idParam } from '../../common/validators/common';
+import { env } from '../../config/env';
 import { authLimiter } from '../../middleware/rateLimit.middleware';
 import * as s from './payment.schema';
 import { chargeService, createAdhocInvoice, expenseService, generateInvoices, invoiceAdmin, paymentAdmin, paymentResident, runOverdueAndPenalties } from './payment.service';
@@ -20,12 +22,16 @@ export const paymentResidentRouter = new ModuleRouter('/api/v1/user', {
   feature: 'payments',
 });
 const scope = (r: Request) => ({ flatId: { $in: r.auth.flatIds } });
+/** Online payment is not offered (ONLINE_PAYMENTS_ENABLED=false): refuse before any order is created. */
+const onlinePayments = () => {
+  if (!env.ONLINE_PAYMENTS_ENABLED) throw ApiError.forbidden('Online payment is not available. Please contact your society office.', 'PAYMENTS_DISABLED');
+};
 paymentResidentRouter
   .add({ method: 'get', path: '/invoices', summary: 'My invoices (maintenance, utilities, penalties, amenity charges)', query: s.invoiceQuery, response: s.invoiceItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await invoiceAdmin.list(sid(req), req.valid.query, scope(req))) })
   .add({ method: 'get', path: '/invoices/summary', summary: 'Outstanding and overdue amounts', response: s.duesSummary, handler: async (req: Request, res: Response) => ok(res, await paymentResident.dues(sid(req), req.auth.flatIds)) })
   .add({ method: 'get', path: '/invoices/:id', summary: 'Invoice detail (download-ready)', params: idParam, response: s.invoiceItem, handler: async (req: Request, res: Response) => ok(res, await invoiceAdmin.get(sid(req), req.valid.params.id, scope(req))) })
-  .add({ method: 'post', path: '/invoices/:id/pay', summary: 'Start a payment for an invoice', description: 'Creates an INITIATED payment and a gateway order. Provide idempotencyKey to make retries safe. Partial payments are allowed. Outside production the mock checkout returns devHint with a valid paymentId and signature for /payments/{id}/verify.', params: idParam, body: s.payBody, response: s.payResponse, status: 201, errors: [400, 409], handler: async (req: Request, res: Response) => created(res, await paymentResident.pay(sid(req), req.auth.userId, req.auth.residents, req.valid.params.id, req.valid.body), 'Payment initiated') })
-  .add({ method: 'post', path: '/payments/:id/verify', summary: 'Verify the gateway callback and settle the payment', description: 'Verifies the gateway signature, then atomically marks the payment SUCCESS, issues a receipt and updates the invoice balance.', params: idParam, body: s.verifyBody, response: s.paymentItem, status: 200, errors: [400, 409], handler: async (req: Request, res: Response) => ok(res, await paymentResident.verify(sid(req), req.auth.userId, req.valid.params.id, req.valid.body), 'Payment verified') })
+  .add({ method: 'post', path: '/invoices/:id/pay', summary: 'Start a payment for an invoice', description: 'Creates an INITIATED payment and a gateway order. Provide idempotencyKey to make retries safe. Partial payments are allowed. Outside production the mock checkout returns devHint with a valid paymentId and signature for /payments/{id}/verify.', params: idParam, body: s.payBody, response: s.payResponse, status: 201, errors: [400, 409], handler: async (req: Request, res: Response) => { onlinePayments(); return created(res, await paymentResident.pay(sid(req), req.auth.userId, req.auth.residents, req.valid.params.id, req.valid.body), 'Payment initiated'); } })
+  .add({ method: 'post', path: '/payments/:id/verify', summary: 'Verify the gateway callback and settle the payment', description: 'Verifies the gateway signature, then atomically marks the payment SUCCESS, issues a receipt and updates the invoice balance.', params: idParam, body: s.verifyBody, response: s.paymentItem, status: 200, errors: [400, 409], handler: async (req: Request, res: Response) => { onlinePayments(); return ok(res, await paymentResident.verify(sid(req), req.auth.userId, req.valid.params.id, req.valid.body), 'Payment verified'); } })
   .add({ method: 'get', path: '/payments', summary: 'Transaction history', query: s.paymentQuery, response: s.paymentItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await paymentResident.list(sid(req), req.auth.userId, req.auth.flatIds, req.valid.query)) })
   .add({ method: 'get', path: '/payments/:id/receipt', summary: 'Payment receipt', params: idParam, response: s.receiptItem, handler: async (req: Request, res: Response) => ok(res, await paymentResident.receipt(sid(req), req.auth.flatIds, req.valid.params.id)) });
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { INDIAN_MOBILE, INDIAN_MOBILE_MESSAGE } from '../utils/phone';
 
 export const objectId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 export const idParam = z.object({ id: objectId });
@@ -6,7 +7,8 @@ export const dateTime = z.iso.datetime({ offset: true });
 export const dateOnly = z.iso.date();
 export const dateOrDateTime = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 export const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:mm');
-export const mobile = z.string().regex(/^\+?[1-9][\d\s-]{8,16}$/, 'Invalid mobile number');
+/** Indian mobile number: exactly 10 digits starting with 6-9, nothing else. */
+export const mobile = z.string().trim().regex(INDIAN_MOBILE, INDIAN_MOBILE_MESSAGE);
 export const email = z.email().max(254);
 export const password = z
   .string()

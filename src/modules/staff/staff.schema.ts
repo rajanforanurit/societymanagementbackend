@@ -8,8 +8,10 @@ export const staffBody = z.object({ name: z.string().trim().min(2).max(120), mob
 export const staffUpdateBody = staffBody.extend({
   documents: staffBody.shape.documents.removeDefault(),
   status: staffBody.shape.status.removeDefault(),
+  /** A file id sets the photo, null removes it. */
+  photoFileId: objectId.nullable(),
 }).partial();
-export const staffItem = entity({ name: z.string(), mobile: z.string(), staffType: z.enum(vals(StaffType)), employeeCode: z.string().optional(), vendorId: objectId.optional(), verified: z.boolean(), status: z.string(), documents: z.array(z.object({ type: z.string(), fileId: objectId, verified: z.boolean() })) });
+export const staffItem = entity({ name: z.string(), mobile: z.string(), staffType: z.enum(vals(StaffType)), employeeCode: z.string().optional(), vendorId: objectId.optional(), photoFileId: objectId.optional(), verified: z.boolean(), status: z.string(), documents: z.array(z.object({ type: z.string(), fileId: objectId, verified: z.boolean() })) });
 export const staffQuery = listQuery.extend({ staffType: z.enum(vals(StaffType)).optional(), status: z.enum(['ACTIVE', 'INACTIVE']).optional(), verified: z.enum(['true', 'false']).transform((v) => v === 'true').optional(), vendorId: objectId.optional() });
 export const verifyDocsBody = z.object({ verified: z.boolean(), documentTypes: z.array(z.string()).optional() });
 export const attendanceBody = z.object({ date: dateOnly, status: z.enum(vals(AttendanceStatus)), checkIn: dateTime.optional(), checkOut: dateTime.optional(), note: z.string().max(200).optional() });
@@ -19,9 +21,11 @@ export const performanceItem = z.object({ staffId: objectId, name: z.string(), a
 
 const contract = z.object({ title: z.string().min(2).max(150), startDate: dateOnly, endDate: dateOnly, amount: money.optional(), fileId: objectId.optional(), status: z.enum(vals(ContractStatus)).default('ACTIVE') });
 export const vendorBody = z.object({ name: z.string().trim().min(2).max(150), category: z.string().trim().min(2).max(50), contactPerson: z.string().max(100).optional(), mobile, email: email.optional(), gstin: z.string().max(20).optional(), verified: z.boolean().default(false), status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE') });
-export const vendorItem = entity({ name: z.string(), category: z.string(), contactPerson: z.string().optional(), mobile: z.string(), email: z.string().optional(), verified: z.boolean(), status: z.string(), rating: z.number(), contracts: z.array(contract.extend({ id: objectId.optional() })) });
+export const vendorItem = entity({ name: z.string(), category: z.string(), contactPerson: z.string().optional(), mobile: z.string(), email: z.string().optional(), photoFileId: objectId.optional(), verified: z.boolean(), status: z.string(), rating: z.number(), contracts: z.array(contract.extend({ id: objectId.optional() })) });
 export const vendorQuery = listQuery.extend({ category: z.string().max(50).optional(), status: z.enum(['ACTIVE', 'INACTIVE']).optional(), verified: z.enum(['true', 'false']).transform((v) => v === 'true').optional() });
 export const contractBody = contract;
+/** Society admins may set or remove a vendor's photo or logo (null removes it). */
+export const vendorPhotoBody = z.object({ photoFileId: objectId.nullable() });
 
 export const taskBody = z.object({ title: z.string().trim().min(3).max(150), description: z.string().max(1000).optional(), assigneeType: z.enum(['STAFF', 'ADMIN', 'VENDOR']), assigneeId: objectId, priority: z.enum(vals(Priority)).default('MEDIUM'), dueDate: dateTime.optional(), complaintId: objectId.optional() });
 export const taskUpdate = taskBody.partial().extend({ status: z.enum(vals(TaskStatus)).optional() });

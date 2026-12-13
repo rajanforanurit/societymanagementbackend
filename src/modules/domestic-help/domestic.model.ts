@@ -2,6 +2,21 @@ import { Schema } from 'mongoose';
 import { AttendanceStatus, DomesticHelpStatus, DomesticHelpType, HelpPaymentType, ServiceCategory, vals } from '../../common/constants/enums';
 import { defineModel, makeSchema, ref, refReq } from '../../common/models/makeSchema';
 
+/**
+ * Display names for helper types. MAID stays the stored value (records, filters and APIs keep
+ * working) but is shown everywhere as "Daily Help".
+ */
+const HELP_TYPE_LABELS: Record<string, string> = {
+  MAID: 'Daily Help',
+  COOK: 'Cook',
+  DRIVER: 'Driver',
+  CLEANER: 'Cleaner',
+  NANNY: 'Nanny',
+  GARDENER: 'Gardener',
+  OTHER: 'Other',
+};
+export const helpTypeLabel = (type: string | undefined) => (type ? HELP_TYPE_LABELS[type] ?? type.charAt(0) + type.slice(1).toLowerCase().replace(/_/g, ' ') : 'Daily Help');
+
 export const guardMaidFilter = {
   helpType: 'MAID',
   $or: [{ status: 'VERIFIED' }, { status: 'PENDING_VERIFICATION', allowPendingGateAttendance: true }],
@@ -69,6 +84,7 @@ DomesticHelp.schema.set('toJSON', {
   transform: (doc: any, value: any, options: any) => {
     const result = typeof domesticJson?.transform === 'function' ? domesticJson.transform(doc, value, options) : value;
     if (result.helpType === 'MAID') delete result.code;
+    result.helpTypeLabel = helpTypeLabel(result.helpType);
     return result;
   },
 });

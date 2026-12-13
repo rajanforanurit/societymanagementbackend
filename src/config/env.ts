@@ -28,6 +28,8 @@ const schema = z
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().default(900000),
     RATE_LIMIT_MAX: z.coerce.number().int().default(1000),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().default(40),
+    /** Online checkout for residents. Off: no paid features are offered, so the pay endpoints refuse. */
+    ONLINE_PAYMENTS_ENABLED: bool.default(false),
     PAYMENT_GATEWAY: z.enum(['mock']).default('mock'),
     PAYMENT_WEBHOOK_SECRET: z.string().min(8).default('dev-payment-secret'),
     SCHEDULER_ENABLED: bool.default(true),

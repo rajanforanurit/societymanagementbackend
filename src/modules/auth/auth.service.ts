@@ -6,6 +6,7 @@ import { randomDigits, safeEqual, sha256, uuid } from '../../common/utils/crypto
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../../common/utils/jwt';
 import { logger } from '../../common/utils/logger';
 import { hashPassword, verifyPassword } from '../../common/utils/password';
+import { mobileMatch, toIndianMobile } from '../../common/utils/phone';
 import { env } from '../../config/env';
 import { AdminProfile } from '../admin/admin.model';
 import { Guard } from '../guard/guard.model';
@@ -18,7 +19,8 @@ export interface ClientMeta {
   userAgent?: string;
 }
 
-export const normalizeMobile = (m: string) => m.replace(/[\s-]/g, '');
+/** The 10-digit form of an Indian mobile number; other input is only stripped of spaces and dashes. */
+export const normalizeMobile = (m: string) => toIndianMobile(m) ?? m.replace(/[\s-]/g, '');
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -33,8 +35,8 @@ export async function requestOtp(mobile: string, purpose: string) {
   if (last && Date.now() - last.createdAt.getTime() < env.OTP_RESEND_SECONDS * 1000) {
     throw ApiError.tooMany(`Please wait ${env.OTP_RESEND_SECONDS} seconds before requesting another OTP`, 'OTP_RESEND_WAIT');
   }
-  if (purpose === OtpPurpose.REGISTER && (await User.exists({ mobile: target }))) throw ApiError.conflict('Mobile number is already registered', 'MOBILE_EXISTS');
-  const exists = await User.exists({ mobile: target });
+  if (purpose === OtpPurpose.REGISTER && (await User.exists({ mobile: mobileMatch(target) }))) throw ApiError.conflict('Mobile number is already registered', 'MOBILE_EXISTS');
+  const exists = await User.exists({ mobile: mobileMatch(target) });
   const code = randomDigits(env.OTP_LENGTH);
   if (purpose === OtpPurpose.REGISTER || exists) {
     await Otp.create({ target, purpose, codeHash: sha256(`${code}:${target}:${purpose}:${env.JWT_ACCESS_SECRET}`), expiresAt: addMinutes(new Date(), env.OTP_TTL_MINUTES) });
@@ -148,7 +150,7 @@ export async function register(input: { name: string; mobile: string; email?: st
   const mobile = normalizeMobile(input.mobile);
   await verifyOtp(mobile, OtpPurpose.REGISTER, input.otp);
   const email = input.email?.toLowerCase();
-  if (await User.exists({ mobile })) throw ApiError.conflict('Mobile number is already registered', 'MOBILE_EXISTS');
+  if (await User.exists({ mobile: mobileMatch(mobile) })) throw ApiError.conflict('This mobile number is already registered', 'MOBILE_EXISTS');
   if (email && (await User.exists({ email }))) throw ApiError.conflict('Email is already registered', 'EMAIL_EXISTS');
   const user: any = await User.create({ name: input.name, mobile, email, passwordHash: await hashPassword(input.password), userType: UserType.RESIDENT, isMobileVerified: true });
   await recordLogin(mobile, true, meta, { userId: user._id, method: 'OTP' });
@@ -157,7 +159,7 @@ export async function register(input: { name: string; mobile: string; email?: st
 
 export async function login(input: { identifier: string; password: string; societyId?: string }, meta: ClientMeta) {
   const id = input.identifier.trim();
-  const filter = id.includes('@') ? { email: id.toLowerCase() } : { mobile: normalizeMobile(id) };
+  const filter = id.includes('@') ? { email: id.toLowerCase() } : { mobile: mobileMatch(id) };
   const user: any = await User.findOne(filter).select('+passwordHash +failedLoginCount +lockedUntil');
   if (!user) {
     await recordLogin(id, false, meta, { reason: 'UNKNOWN_USER' });
@@ -191,7 +193,7 @@ export async function login(input: { identifier: string; password: string; socie
 
 export async function loginWithOtp(input: { mobile: string; otp: string; societyId?: string }, meta: ClientMeta) {
   const mobile = normalizeMobile(input.mobile);
-  const user: any = await User.findOne({ mobile });
+  const user: any = await User.findOne({ mobile: mobileMatch(mobile) });
   if (!user || !user.isActive) throw ApiError.unauthorized('Invalid credentials', 'INVALID_CREDENTIALS');
   await verifyOtp(mobile, OtpPurpose.LOGIN, input.otp);
   await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date(), isMobileVerified: true } });
@@ -255,7 +257,7 @@ export async function forgotPassword(mobile: string) {
 export async function resetPassword(input: { mobile: string; otp: string; newPassword: string }) {
   const mobile = normalizeMobile(input.mobile);
   await verifyOtp(mobile, OtpPurpose.RESET_PASSWORD, input.otp);
-  const user: any = await User.findOne({ mobile });
+  const user: any = await User.findOne({ mobile: mobileMatch(mobile) });
   if (!user) throw ApiError.badRequest('OTP is invalid or has expired', 'OTP_INVALID');
   await User.updateOne({ _id: user._id }, { $set: { passwordHash: await hashPassword(input.newPassword), mustChangePassword: false, failedLoginCount: 0 }, $unset: { lockedUntil: 1 }, $inc: { tokenVersion: 1 } });
   await RefreshToken.updateMany({ userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });

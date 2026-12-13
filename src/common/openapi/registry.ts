@@ -49,7 +49,7 @@ const exampleString = (js: any, name = '') => {
   if (js.format === 'email' || n.includes('email')) return 'user@example.com';
   if (js.format === 'uri' || js.format === 'url' || n.includes('url')) return 'https://example.com/resource';
   if (js.pattern && String(js.pattern).includes('[01]\\d|2[0-3]')) return '09:00';
-  if (n.includes('mobile') || n.includes('phone') || n.includes('identifier')) return '+919876543210';
+  if (n.includes('mobile') || n.includes('phone') || n.includes('identifier')) return '9876543210';
   if (n.includes('password')) return 'Passw0rd!23';
   if (n.includes('otp')) return '123456';
   if (n.includes('token')) return 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...';

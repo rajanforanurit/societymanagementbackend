@@ -4,6 +4,8 @@ import { oid } from '../../common/utils/objectId';
 import { paginate } from '../../common/utils/pagination';
 import { normalizeMobile } from '../auth/auth.service';
 import { Complaint } from '../complaints/complaint.model';
+import { assertStaffPhoto } from '../files/staff-photo';
+import { assertStaffMobileFree } from './staff-mobile';
 import { Asset, Staff, StaffAttendance, Task, Vendor } from './staff.model';
 
 export const staffService = createCrudService({ model: Staff, name: 'Staff member', searchFields: ['name', 'mobile', 'employeeCode'], filterable: ['staffType', 'status', 'verified', 'vendorId'], sortable: ['name', 'createdAt'] });
@@ -12,7 +14,29 @@ export const taskService = createCrudService({ model: Task, name: 'Task', search
 export const assetService = createCrudService({ model: Asset, name: 'Asset', searchFields: ['name', 'serialNo', 'category'], filterable: ['kind', 'status', 'category'], sortable: ['name', 'createdAt', 'nextServiceDate'] });
 
 export const staffExtra = {
-  normalize: (b: any) => ({ ...b, mobile: normalizeMobile(b.mobile) }),
+  normalize: (b: any) => ({ ...b, ...(b.mobile ? { mobile: normalizeMobile(b.mobile) } : {}) }),
+  async createStaff(societyId: string, userId: string, body: any) {
+    const data = staffExtra.normalize(body);
+    await assertStaffMobileFree(societyId, data.mobile);
+    if (data.photoFileId) await assertStaffPhoto(societyId, data.photoFileId);
+    return staffService.create(societyId, userId, data);
+  },
+  async updateStaff(societyId: string, id: string, userId: string, body: any) {
+    const { photoFileId, ...rest } = staffExtra.normalize(body);
+    if (rest.mobile) await assertStaffMobileFree(societyId, rest.mobile, { staffId: id });
+    if (photoFileId) await assertStaffPhoto(societyId, photoFileId);
+    const doc = await staffService.update(societyId, id, userId, { ...rest, ...(photoFileId ? { photoFileId } : {}) });
+    if (photoFileId !== null) return doc;
+    return Staff.findOneAndUpdate({ _id: id, societyId }, { $unset: { photoFileId: 1 } }, { new: true });
+  },
+  /** Society admins cannot edit vendors (the Super Admin does), but they may set the photo / logo. */
+  async setVendorPhoto(societyId: string, userId: string, id: string, photoFileId: string | null) {
+    if (photoFileId) await assertStaffPhoto(societyId, photoFileId);
+    const update = photoFileId ? { $set: { photoFileId, updatedBy: userId } } : { $unset: { photoFileId: 1 }, $set: { updatedBy: userId } };
+    const v = await Vendor.findOneAndUpdate({ _id: id, societyId }, update, { new: true });
+    if (!v) throw ApiError.notFound('Vendor not found');
+    return v;
+  },
   async verifyDocs(societyId: string, userId: string, id: string, body: { verified: boolean; documentTypes?: string[] }) {
     const s: any = await Staff.findOne({ _id: id, societyId });
     if (!s) throw ApiError.notFound('Staff member not found');

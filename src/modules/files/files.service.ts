@@ -97,7 +97,7 @@ export const uploadMiddleware = multer({
 export async function saveFile(societyId: string, userId: string, file: Express.Multer.File | undefined, opts: { purpose: string; visibility: string }) {
   if (!file) throw ApiError.badRequest('A "file" field is required', 'FILE_REQUIRED');
   if (opts.purpose === 'DOMESTIC_HELP' && (opts.visibility !== 'PRIVATE' || !file.mimetype.startsWith('image/'))) {
-    throw ApiError.badRequest('A maid photo must be a private image', 'MAID_PHOTO_REQUIRED');
+    throw ApiError.badRequest('A Daily Help photo must be a private image', 'MAID_PHOTO_REQUIRED');
   }
   if (!signatures[file.mimetype]?.(file.buffer)) throw ApiError.badRequest('File content does not match its declared type', 'FILE_SIGNATURE_MISMATCH');
   const storageName = `${randomToken(16)}${ALLOWED[file.mimetype]}`;

@@ -2,6 +2,7 @@ import { ClientSession } from 'mongoose';
 import { UserType } from '../../common/constants/enums';
 import { ApiError } from '../../common/utils/apiError';
 import { hashPassword } from '../../common/utils/password';
+import { mobileMatch } from '../../common/utils/phone';
 import { normalizeMobile } from '../auth/auth.service';
 import { User } from '../auth/auth.model';
 import { Role } from '../roles/roles.model';
@@ -26,8 +27,10 @@ export async function provisionAdmin(societyId: string, roleId: string, input: A
   if (!role) throw ApiError.notFound('Role not found in this society');
   assertCanGrant(actorPermissions, { rolePermissions: role.permissions });
   const mobile = normalizeMobile(input.mobile);
-  let user: any = await User.findOne({ mobile }).session(session ?? null);
-  if (user && user.userType !== UserType.SOCIETY_ADMIN) throw ApiError.conflict('This mobile number belongs to a non-admin account', 'MOBILE_EXISTS');
+  // One mobile number, one account: an existing administrator can join another society,
+  // but a number that already belongs to a resident or guard account is refused.
+  let user: any = await User.findOne({ mobile: mobileMatch(mobile) }).session(session ?? null);
+  if (user && user.userType !== UserType.SOCIETY_ADMIN) throw ApiError.conflict('This mobile number is already registered to another account', 'MOBILE_EXISTS');
   if (!user) {
     if (!input.password) throw ApiError.badRequest('password is required for a new administrator', 'PASSWORD_REQUIRED');
     if (input.email && (await User.exists({ email: input.email.toLowerCase() }).session(session ?? null))) throw ApiError.conflict('Email is already registered', 'EMAIL_EXISTS');

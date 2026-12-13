@@ -4,13 +4,15 @@ import { randomDigits } from '../../common/utils/crypto';
 import { applyListFilters, paginate } from '../../common/utils/pagination';
 import { oid } from '../../common/utils/objectId';
 import { createCrudService } from '../../common/services/crud.service';
+import { mobileMatch } from '../../common/utils/phone';
 import { normalizeMobile } from '../auth/auth.service';
+import { Staff } from '../staff/staff.model';
 import { File } from '../files/files.model';
 import { realtime } from '../../realtime/socket';
 import { notifyAdmins, notifyFlat } from '../notifications/notify.service';
 import { Flat, Society } from '../society/society.model';
 import { attendanceClock, attendanceDateFilter, calendarDays, firstCheckIns, GateEntry, monthContaining, shiftDate } from './attendance-calendar';
-import { DomesticAttendance, DomesticHelp, DomesticPayment, ServiceProvider, ServiceReview, guardMaidFilter } from './domestic.model';
+import { DomesticAttendance, DomesticHelp, DomesticPayment, ServiceProvider, ServiceReview, guardMaidFilter, helpTypeLabel } from './domestic.model';
 
 type Res = { flatId: string }[];
 const pickFlat = (residents: Res, flatId?: string) => {
@@ -34,7 +36,7 @@ export function maidRosterChanged(societyId: string) {
 
 export async function validateMaidPhoto({ societyId, userId }: GateActor, photoFileId: string) {
   const photo = await File.exists({ _id: photoFileId, societyId, uploadedBy: userId, purpose: 'DOMESTIC_HELP', visibility: 'PRIVATE', mimeType: { $in: ['image/jpeg', 'image/png', 'image/webp'] } });
-  if (!photo) throw ApiError.badRequest('Upload a valid maid photo', 'MAID_PHOTO_REQUIRED');
+  if (!photo) throw ApiError.badRequest('Upload a valid Daily Help photo', 'MAID_PHOTO_REQUIRED');
 }
 
 async function guardHelper(societyId: string, code: string) {
@@ -45,7 +47,7 @@ async function guardHelper(societyId: string, code: string) {
 }
 
 const guardView = (help: any, checkedIn: boolean) => ({
-  id: String(help._id), name: help.name, helpType: help.helpType, status: help.status, checkedIn,
+  id: String(help._id), name: help.name, helpType: help.helpType, helpTypeLabel: helpTypeLabel(help.helpType), status: help.status, checkedIn,
   assignedFlats: help.flats.map((flat: any) => ({ flatId: String(flat.flatId), flatLabel: flat.flatLabel })),
 });
 
@@ -87,12 +89,13 @@ export const domesticService = {
     if (body.helpType === 'MAID' && body.photoFileId) await validateMaidPhoto({ societyId, userId }, body.photoFileId);
     const flat: any = await Flat.findOne({ _id: flatId, societyId });
     const mobile = normalizeMobile(body.mobile);
-    if (await DomesticHelp.exists({ societyId, mobile })) throw ApiError.conflict('A helper with this mobile number is already registered. Search the directory and hire instead.', 'HELP_EXISTS');
+    if (await DomesticHelp.exists({ societyId, mobile: mobileMatch(mobile) })) throw ApiError.conflict('A helper with this mobile number is already registered. Search the directory and hire instead.', 'HELP_EXISTS');
+    if (await Staff.exists({ societyId, mobile: mobileMatch(mobile) })) throw ApiError.conflict('This mobile number is already registered to a staff member', 'MOBILE_EXISTS');
     for (let i = 0; i < 5; i++) {
       try {
         const h = await DomesticHelp.create({ societyId, registeredBy: userId, createdBy: userId, name: body.name, mobile, helpType: body.helpType, photoFileId: body.photoFileId, idProofFileId: body.idProofFileId, ...(body.helpType === 'MAID' ? {} : { code: randomDigits(6) }), allowPendingGateAttendance, flats: [{ flatId, flatLabel: flat?.label, salaryMonthly: body.salaryMonthly }] });
         if (h.helpType === 'MAID') maidRosterChanged(societyId);
-        await notifyAdmins(societyId, 'domestic-help:manage', { type: NotificationType.APPROVAL, title: 'Domestic help awaiting verification', body: `${body.name} (${body.helpType.toLowerCase()}) registered for ${flat?.label}.`, data: { helpId: String(h._id) } }).catch(() => undefined);
+        await notifyAdmins(societyId, 'domestic-help:manage', { type: NotificationType.APPROVAL, title: 'Domestic help awaiting verification', body: `${body.name} (${helpTypeLabel(body.helpType)}) registered for ${flat?.label}.`, data: { helpId: String(h._id) } }).catch(() => undefined);
         return h;
       } catch (e: any) {
         if (e?.code !== 11000 || e.keyPattern?.mobile) throw e;
@@ -100,7 +103,7 @@ export const domesticService = {
     }
     throw ApiError.conflict('Could not allocate entry code', 'CODE_COLLISION');
   },
-  async registerMaid(societyId: string, userId: string, residents: Res, body: { name: string; mobile: string; photoFileId: string; flatId?: string }) {
+  async registerMaid(societyId: string, userId: string, residents: Res, body: { name: string; mobile: string; photoFileId?: string; flatId?: string }) {
     const flatId = pickFlat(residents, body.flatId);
     try {
       return await domesticService.register(societyId, userId, residents, { ...body, flatId, helpType: 'MAID' }, true);
@@ -108,7 +111,7 @@ export const domesticService = {
       const dbError = error as { code?: number; keyPattern?: { mobile?: number } };
       const duplicateMobile = dbError.code === 11000 && dbError.keyPattern?.mobile;
       if (!duplicateMobile && !(error instanceof ApiError && error.code === 'HELP_EXISTS')) throw error;
-      const existing = await DomesticHelp.findOne({ societyId, registeredBy: userId, name: body.name, mobile: normalizeMobile(body.mobile), photoFileId: body.photoFileId, helpType: 'MAID', 'flats.flatId': flatId });
+      const existing = await DomesticHelp.findOne({ societyId, registeredBy: userId, name: body.name, mobile: mobileMatch(body.mobile), ...(body.photoFileId ? { photoFileId: body.photoFileId } : {}), helpType: 'MAID', 'flats.flatId': flatId });
       if (existing) return existing;
       if (duplicateMobile) throw ApiError.conflict('A helper with this mobile number is already registered. Search the directory and hire instead.', 'HELP_EXISTS');
       throw error;
@@ -122,7 +125,7 @@ export const domesticService = {
     const filter: Record<string, unknown> = { societyId, status: 'VERIFIED' };
     if (query.helpType) filter.helpType = query.helpType;
     const r = await paginate(DomesticHelp, applyListFilters(filter, query, ['name']), query, { sortable: ['ratingAvg', 'name'], select: 'name helpType ratingAvg ratingCount' });
-    return { ...r, items: r.items.map((h: any) => ({ id: String(h._id), name: h.name, helpType: h.helpType, ratingAvg: h.ratingAvg, ratingCount: h.ratingCount })) };
+    return { ...r, items: r.items.map((h: any) => ({ id: String(h._id), name: h.name, helpType: h.helpType, helpTypeLabel: helpTypeLabel(h.helpType), ratingAvg: h.ratingAvg, ratingCount: h.ratingCount })) };
   },
   async hire(societyId: string, residents: Res, id: string, body: any) {
     const flatId = pickFlat(residents, body.flatId);
@@ -158,7 +161,7 @@ export const domesticService = {
   async attendanceCalendar(societyId: string, residents: Res, helpId: string, query: { flatId: string; from?: string; to?: string }) {
     const flatId = pickFlat(residents, query.flatId);
     const help: any = await DomesticHelp.findOne({ _id: helpId, societyId, helpType: 'MAID', 'flats.flatId': flatId }).select('flats createdAt').lean();
-    if (!help) throw ApiError.notFound('Maid not assigned to your flat');
+    if (!help) throw ApiError.notFound('Daily Help not assigned to your flat');
     const flat = help.flats.find((assignment: any) => String(assignment.flatId) === flatId);
     const clock = await societyAttendanceClock(societyId);
     const now = new Date();
@@ -212,7 +215,7 @@ export const domesticService = {
   async markMaidAttendance(actor: GateActor, helpId: string, date: string) {
     const { societyId } = actor;
     const help = await DomesticHelp.findOne({ societyId, _id: helpId, ...guardMaidFilter });
-    if (!help) throw ApiError.notFound('Maid not found or unavailable for attendance');
+    if (!help) throw ApiError.notFound('Daily Help not found or unavailable for attendance');
     helpId = String(help._id);
     const clock = await societyAttendanceClock(societyId);
     const now = new Date();
@@ -260,7 +263,7 @@ export const domesticService = {
   },
   async expectedToday(societyId: string) {
     const list: any[] = await DomesticHelp.find({ societyId, status: 'VERIFIED' }).select('name helpType flats.flatLabel').limit(200);
-    return list.map((h) => ({ id: String(h._id), name: h.name, helpType: h.helpType, flats: h.flats.map((f: any) => f.flatLabel) }));
+    return list.map((h) => ({ id: String(h._id), name: h.name, helpType: h.helpType, helpTypeLabel: helpTypeLabel(h.helpType), flats: h.flats.map((f: any) => f.flatLabel) }));
   },
   async recentMaidActivity(societyId: string) {
     const { timezone, dateOf } = await societyAttendanceClock(societyId);
