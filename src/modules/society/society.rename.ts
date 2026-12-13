@@ -127,3 +127,86 @@ export async function renameTower(societyId: string, towerId: string, name: stri
   realtime.toSociety(societyId, 'society:property-info-changed', { societyId, towerId, name: to });
   return { id: towerId, name: to };
 }
+
+// ------------------------------------------------------------------ layout saves
+
+type RenamePair = { from: string; to: string };
+export type LayoutRenames = { towers?: RenamePair[]; units?: RenamePair[] };
+
+const changed = (pairs: RenamePair[] = []) => pairs.map((p) => ({ from: p.from.trim(), to: p.to.trim() })).filter((p) => p.from && p.to && p.from !== p.to);
+
+/**
+ * Renames an older client did not spell out, read from the layout by position.
+ *
+ * The layout editor keeps rows in place: house N is still row N after its name is
+ * edited, and tower N is still tower N. A row whose old name is gone from the new
+ * layout and whose new name was not there before is a rename, not a removal.
+ */
+function inferRenames(type: string, previous: any, next: any): LayoutRenames {
+  const pairs = (before: string[], after: string[]) => {
+    const was = new Set(before.map((n) => n.toLowerCase()));
+    const now = new Set(after.map((n) => n.toLowerCase()));
+    const out: RenamePair[] = [];
+    for (let i = 0; i < Math.min(before.length, after.length); i++) {
+      const from = before[i];
+      const to = after[i];
+      if (from !== to && !now.has(from.toLowerCase()) && !was.has(to.toLowerCase())) out.push({ from, to });
+    }
+    return out;
+  };
+  if (type === 'SINGLE_FAMILY') return { units: pairs(houseNames(previous?.singleFamily), houseNames(next?.singleFamily)) };
+  return { towers: pairs((previous?.towers ?? []).map((t: any) => t.name), (next?.towers ?? []).map((t: any) => t.name)) };
+}
+
+/**
+ * Checks the renames sent with a layout save and returns them with an
+ * old-label -> new-label map for the shrink check. Nothing is written yet.
+ */
+export async function planLayoutRenames(societyId: string, type: string, previous: any, next: any, explicit?: LayoutRenames) {
+  const source = explicit ?? inferRenames(type, previous, next);
+  const towers = changed(source.towers);
+  const units = changed(source.units);
+
+  const [towerDocs, flatDocs]: [any[], any[]] = await Promise.all([
+    towers.length ? Tower.find({ societyId }).select('name').lean() : Promise.resolve([]),
+    units.length ? Flat.find({ societyId }).select('label').lean() : Promise.resolve([]),
+  ]);
+
+  const check = (pairs: RenamePair[], existing: string[], noun: string) => {
+    const names = new Set(existing);
+    const leaving = new Set(pairs.map((p) => p.from.toLowerCase()));
+    const staying = new Set(existing.filter((n) => !leaving.has(n.toLowerCase())).map((n) => n.toLowerCase()));
+    const targets = new Set<string>();
+    const kept = pairs.filter((p) => names.has(p.from));
+    for (const p of kept) {
+      const key = p.to.toLowerCase();
+      if (staying.has(key) || targets.has(key)) throw ApiError.conflict(`Cannot rename ${p.from} to "${p.to}": that ${noun} name is already used`, 'UNIT_NAME_EXISTS');
+      targets.add(key);
+    }
+    return kept;
+  };
+
+  const towerPlan = check(towers, towerDocs.map((t) => t.name), 'tower');
+  const unitPlan = check(units, flatDocs.map((f) => f.label), 'unit');
+  // Two units trading names would collide halfway through; ask for it in two saves.
+  const froms = new Set(unitPlan.map((p) => p.from.toLowerCase()));
+  const swap = unitPlan.find((p) => froms.has(p.to.toLowerCase()));
+  if (swap) throw ApiError.conflict(`"${swap.to}" is itself being renamed. Save one of these renames first, then the other.`, 'UNIT_RENAME_SWAP');
+  const tFroms = new Set(towerPlan.map((p) => p.from.toLowerCase()));
+  const tSwap = towerPlan.find((p) => tFroms.has(p.to.toLowerCase()));
+  if (tSwap) throw ApiError.conflict(`Tower "${tSwap.to}" is itself being renamed. Save one of these renames first, then the other.`, 'TOWER_RENAME_SWAP');
+
+  return { towers: towerPlan, units: unitPlan, unitMap: new Map(unitPlan.map((p) => [p.from, p.to])) };
+}
+
+/** Applies planned renames. Ids never change, so residents, history and links stay intact. */
+export async function applyLayoutRenames(societyId: string, plan: { towers: RenamePair[]; units: RenamePair[] }, actorId: string) {
+  for (const r of plan.towers) {
+    const tower: any = await Tower.findOne({ societyId, name: r.from }).select('_id');
+    if (tower) await renameTower(societyId, String(tower._id), r.to, actorId);
+  }
+  for (const r of plan.units) {
+    const flat: any = await Flat.findOne({ societyId, label: r.from }).select('_id');
+    if (flat) await renameFlat(societyId, String(flat._id), r.to, actorId);
+  }
+}

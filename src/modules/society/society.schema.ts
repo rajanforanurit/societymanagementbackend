@@ -90,7 +90,13 @@ export const updateSocietyBody = z.object({
 
 export const societyListQuery = listQuery.extend({ status: z.enum(['ACTIVE', 'INACTIVE']).optional(), organizationId: objectId.optional(), type: z.enum(vals(SocietyType)).optional() });
 export const statusBody = z.object({ reason: z.string().trim().max(500).optional() });
-export const propertyInfoBody = z.object({ propertyType: propertyTypeEnum.optional(), propertyDetails: propertyDetailsInput.optional(), hospitals: hospitalsInput.optional() }).superRefine((v, ctx) => checkLayout(v, ctx, false)).refine((v) => v.propertyDetails !== undefined || v.hospitals !== undefined, 'Provide propertyDetails and/or hospitals');
+const renamePair = (max: number) => z.object({ from: z.string().trim().min(1).max(max), to: z.string().trim().min(1).max(max) });
+/** Existing towers / units renamed in the same save. Their ids, residents and history are kept. */
+export const layoutRenamesInput = z.object({
+  towers: z.array(renamePair(60)).max(100).optional(),
+  units: z.array(renamePair(30)).max(20000).optional(),
+});
+export const propertyInfoBody = z.object({ propertyType: propertyTypeEnum.optional(), propertyDetails: propertyDetailsInput.optional(), renames: layoutRenamesInput.optional(), hospitals: hospitalsInput.optional() }).superRefine((v, ctx) => checkLayout(v, ctx, false)).refine((v) => v.propertyDetails !== undefined || v.hospitals !== undefined, 'Provide propertyDetails and/or hospitals');
 export const propertyInfoItem = z.object({
   societyId: objectId,
   societyName: z.string(),

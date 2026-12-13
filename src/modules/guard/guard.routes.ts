@@ -20,6 +20,7 @@ import { Visitor, VisitorInvitation } from '../visitors/visitor.model';
 import * as vs from '../visitors/visitor.schema';
 import { visitorService as v } from '../visitors/visitor.service';
 import { Gate } from '../society/society.model';
+import { deliveryLookupItem, gateLookupQuery, lookupDelivery, lookupVisitor, visitorLookupItem } from './gate-lookup.service';
 
 export const guardRouter = new ModuleRouter('/api/v1/guard', {
   tag: 'Guard',
@@ -93,6 +94,7 @@ guardRouter
   .add({ method: 'get', path: '/flats/lookup', summary: 'Find a destination flat (label only)', description: 'Returns only flat labels — no resident names, phone numbers or other personal data.', query: vs.flatLookupQuery, response: z.array(vs.flatLookupItem), handler: async (req: Request, res: Response) => ok(res, await v.lookupFlats(sid(req), req.valid.query.q, req.valid.query.limit)) })
 
   .add({ method: 'post', path: '/visitors', summary: 'Register a walk-in visitor and request resident approval', description: 'Applies the society visitor policy: approval-required types go to PENDING_APPROVAL and residents are notified in real time (visitor:arrived).', body: vs.guardRegisterBody, response: vs.visitorItem, status: 201, handler: async (req: Request, res: Response) => created(res, await v.register(ctx(req), req.valid.body), 'Visitor registered') })
+  .add({ method: 'get', path: '/visitors/lookup', summary: 'Find a returning visitor by phone number', description: 'Returns the details from this visitor\'s most recent visit to the society (name, purpose, vehicle, photo) so the registration form can be pre-filled. Read-only: nothing is registered or sent for approval. `found` is false for a new number.', query: gateLookupQuery, response: visitorLookupItem, handler: async (req: Request, res: Response) => ok(res, await lookupVisitor(sid(req), req.valid.query.mobile)) })
   .add({ method: 'get', path: '/visitors', summary: 'Search visitor records', query: vs.guardVisitorQuery, response: vs.visitorItem, paginated: true, handler: async (req: Request, res: Response) => {
     const q = req.valid.query;
     paged(res, await v.list(sid(req), { ...q, search: q.search ?? q.q }, {}, v.guardFields));
@@ -108,6 +110,7 @@ guardRouter
   .add({ method: 'post', path: '/visitors/:id/deny', summary: 'Reject unauthorized entry', params: idParam, body: vs.denyBody, response: vs.visitorItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await v.deny(ctx(req), req.valid.params.id, req.valid.body.reason), 'Entry denied') })
 
   .add({ method: 'post', path: '/deliveries', summary: 'Register delivery personnel and notify the resident', body: ds.guardDeliveryBody, response: ds.deliveryItem, status: 201, feature: 'delivery', handler: async (req: Request, res: Response) => created(res, await dl.register(ctx(req), req.valid.body), 'Delivery registered') })
+  .add({ method: 'get', path: '/deliveries/lookup', summary: 'Find a returning delivery person by phone number', description: 'Returns the details from this person\'s most recent delivery in the society (name, company, type, vehicle, photo) so the form can be pre-filled. Read-only. `found` is false for a new number.', query: gateLookupQuery, response: deliveryLookupItem, feature: 'delivery', handler: async (req: Request, res: Response) => ok(res, await lookupDelivery(sid(req), req.valid.query.mobile)) })
   .add({ method: 'get', path: '/deliveries', summary: 'Delivery log', query: ds.deliveryQuery, response: ds.deliveryItem, paginated: true, feature: 'delivery', handler: async (req: Request, res: Response) => paged(res, await dl.list(sid(req), req.valid.query)) })
   .add({ method: 'post', path: '/deliveries/:id/request-approval', summary: 'Re-contact the resident for delivery approval', params: idParam, response: ds.deliveryItem, status: 200, feature: 'delivery', handler: async (req: Request, res: Response) => ok(res, await dl.resend(ctx(req), req.valid.params.id), 'Resident notified') })
   .add({ method: 'post', path: '/deliveries/:id/entry', summary: 'Record delivery entry', params: idParam, response: ds.deliveryItem, status: 200, errors: [409], feature: 'delivery', handler: async (req: Request, res: Response) => ok(res, await dl.entry(ctx(req), req.valid.params.id), 'Entry recorded') })

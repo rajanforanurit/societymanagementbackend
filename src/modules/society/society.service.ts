@@ -17,6 +17,7 @@ import { ImpersonationSession, SubscriptionPlan } from '../super-admin/super-adm
 import { Block, Flat, Floor, Gate, Society, Tower } from './society.model';
 import { applyLayout, assertLayoutNotShrinking, generateSocietyCode, houseNames, societyTypeFor, summarize } from './society.layout';
 import { AdminProfile } from '../admin/admin.model';
+import { applyLayoutRenames, planLayoutRenames } from './society.rename';
 
 async function ensureSocietyRoles(societyId: string, actorId: string, session?: any) {
   const existing: any = await Role.findOne({ societyId, key: 'COMMUNITY_ADMIN' }).session(session ?? null);
@@ -80,7 +81,14 @@ export const societyAdminService = {
         if (!type) throw ApiError.badRequest('Set the property type together with its layout', 'PROPERTY_TYPE_REQUIRED');
         if (existing.propertyType && existing.propertyType !== type && (await Flat.exists({ societyId: id }))) throw ApiError.conflict('The property type cannot change once units exist', 'PROPERTY_TYPE_LOCKED');
         const hadLayout = !!(existing.propertyDetails?.towers?.length || houseNames(existing.propertyDetails?.singleFamily).length);
-        if (hadLayout) await assertLayoutNotShrinking(id, type, input.propertyDetails);
+        if (hadLayout) {
+          // A renamed house, flat or tower keeps its record (same id, residents and
+          // history); only its name changes. Check everything before writing anything.
+          const previous = existing.propertyDetails?.toObject?.() ?? existing.propertyDetails ?? {};
+          const plan = await planLayoutRenames(id, type, previous, input.propertyDetails, input.renames);
+          await assertLayoutNotShrinking(id, type, input.propertyDetails, plan.unitMap);
+          await applyLayoutRenames(id, plan, actorId);
+        }
         const details = withTotals(input.propertyDetails, type);
         set.propertyDetails = details;
         set.propertyType = type;

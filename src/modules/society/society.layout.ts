@@ -93,9 +93,13 @@ export async function applyLayout(societyId: string, type: PropertyTypeKey, deta
   return { towers, flats };
 }
 
-export async function assertLayoutNotShrinking(societyId: string, type: PropertyTypeKey, details: any) {
+/**
+ * Every existing unit must still be in the new layout, under its own name or under
+ * the new name it is being renamed to (`renamedTo`: old label -> new label).
+ */
+export async function assertLayoutNotShrinking(societyId: string, type: PropertyTypeKey, details: any, renamedTo: Map<string, string> = new Map()) {
   const wanted = new Set(type === 'MULTIFAMILY' ? (details.towers as TowerLayout[]).flatMap((t) => expandTower(t).map((u) => u.label)) : houseNames(details.singleFamily));
   const flats: any[] = await Flat.find({ societyId }).select('label');
-  const missing = flats.filter((f) => !wanted.has(f.label));
-  if (missing.length) throw ApiError.conflict(`The new layout would remove or rename ${missing.length} existing unit(s), e.g. ${missing.slice(0, 3).map((f) => f.label).join(', ')}. Layouts can be extended but not reduced.`, 'LAYOUT_SHRINK');
+  const missing = flats.filter((f) => !wanted.has(renamedTo.get(f.label) ?? f.label));
+  if (missing.length) throw ApiError.conflict(`The new layout would remove ${missing.length} existing unit(s), e.g. ${missing.slice(0, 3).map((f) => f.label).join(', ')}. Existing units can be renamed or added to, but not removed.`, 'LAYOUT_SHRINK');
 }
