@@ -396,8 +396,8 @@ export const postService = {
 };
 
 export async function directory(societyId: string, q: any) {
-  const r = await paginate(Resident, { societyId, status: 'APPROVED', residentType: { $ne: 'FAMILY_MEMBER' } }, q, { sortable: ['createdAt'], populate: [{ path: 'userId', select: 'name' }, { path: 'flatId', select: 'label' }] });
-  const items = r.items.map((x: any) => ({ userId: String(x.userId?._id ?? x.userId), name: x.userId?.name, flatLabel: x.flatId?.label, residentType: x.residentType }));
+  const r = await paginate(Resident, { societyId, status: 'APPROVED', residentType: { $ne: 'FAMILY_MEMBER' } }, q, { sortable: ['createdAt'], populate: [{ path: 'userId', select: 'name avatarFileId' }, { path: 'flatId', select: 'label' }] });
+  const items = r.items.map((x: any) => ({ userId: String(x.userId?._id ?? x.userId), name: x.userId?.name, avatarFileId: x.userId?.avatarFileId ? String(x.userId.avatarFileId) : undefined, flatLabel: x.flatId?.label, residentType: x.residentType }));
   const needle = q.search?.toLowerCase();
   return { ...r, items: needle ? items.filter((i: any) => i.name?.toLowerCase().includes(needle) || i.flatLabel?.toLowerCase().includes(needle)) : items };
 }

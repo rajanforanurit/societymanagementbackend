@@ -15,18 +15,16 @@ const sid = (r: Request) => r.auth.societyId!;
 
 export const domesticResidentRouter = new ModuleRouter('/api/v1/user', {
   tag: 'Resident - Domestic Help & Services',
-  tagDescription: 'Register and manage domestic help, attendance, payments, and find verified local service providers',
+  tagDescription: 'View your Daily Help, attendance and payments, and find verified local service providers (the society admin adds and manages Daily Help)',
   roles: [UserType.RESIDENT],
   societyScoped: true,
   feature: 'domesticHelp',
 });
+// Residents cannot add Daily Help or attach / detach helpers from a flat:
+// only the society admin manages Daily Help (domesticAdminRouter below).
 domesticResidentRouter
-  .add({ method: 'post', path: '/domestic-help', summary: 'Register a domestic worker', description: 'Starts in PENDING_VERIFICATION. Workers outside the Daily Help roster receive a gate entry code.', body: s.registerHelpBody, response: s.helpItem, status: 201, errors: [409], handler: async (req: Request, res: Response) => created(res, await d.register(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Domestic help registered') })
-  .add({ method: 'post', path: '/domestic-help/maids', summary: 'Register a Daily Help (mobile number required, photo optional) for the guard roster', body: s.registerMaidBody, response: s.helpItem.omit({ code: true }), status: 201, errors: [400, 403, 409], handler: async (req: Request, res: Response) => created(res, await d.registerMaid(sid(req), req.auth.userId, req.auth.residents, req.valid.body), 'Daily Help registered') })
   .add({ method: 'get', path: '/domestic-help', summary: 'My domestic help', query: s.helpQuery, response: s.helpItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await d.mine(sid(req), req.auth.flatIds, req.valid.query)) })
   .add({ method: 'get', path: '/domestic-help/directory', summary: 'Search verified Daily Help, drivers, cooks and cleaners', query: s.directoryQuery, response: s.helpDirectoryItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await d.directory(sid(req), req.valid.query)) })
-  .add({ method: 'post', path: '/domestic-help/:id/hire', summary: 'Add a verified helper to my flat', params: idParam, body: s.hireBody, response: s.helpItem, status: 200, errors: [409], handler: async (req: Request, res: Response) => ok(res, await d.hire(sid(req), req.auth.residents, req.valid.params.id, req.valid.body), 'Helper added') })
-  .add({ method: 'post', path: '/domestic-help/:id/release', summary: 'Remove a helper from my flat', params: idParam, body: z.object({ flatId: s.hireBody.shape.flatId }), response: s.helpItem, status: 200, handler: async (req: Request, res: Response) => ok(res, await d.release(sid(req), req.auth.residents, req.valid.params.id, req.valid.body.flatId), 'Helper removed') })
   .add({ method: 'put', path: '/domestic-help/:id/attendance', summary: 'Mark daily attendance for my flat', params: idParam, body: s.attendanceBody, response: s.attendanceItem, handler: async (req: Request, res: Response) => ok(res, await d.mark(sid(req), req.auth.userId, req.auth.residents, req.valid.params.id, req.valid.body), 'Attendance recorded') })
   .add({ method: 'get', path: '/domestic-help/:id/attendance', summary: 'Attendance history (gate entries and my flat marks)', params: idParam, query: s.attendanceQuery, response: s.attendanceItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await d.attendance(sid(req), req.auth.flatIds, req.valid.params.id, req.valid.query)) })
   .add({ method: 'get', path: '/domestic-help/:id/attendance/calendar', summary: 'Daily Help gate attendance for a date range or the current month', description: 'Provide both from and to for an inclusive range of up to 366 days. When omitted, the range covers the current month in the society timezone.', params: idParam, query: s.attendanceCalendarQuery, response: s.attendanceCalendarItem, errors: [400, 403, 404], handler: async (req: Request, res: Response) => ok(res, await d.attendanceCalendar(sid(req), req.auth.residents, req.valid.params.id, req.valid.query)) })

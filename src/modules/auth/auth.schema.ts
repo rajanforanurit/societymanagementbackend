@@ -30,6 +30,7 @@ export const userProfile = globalEntity({
   isMobileVerified: z.boolean(),
   mustChangePassword: z.boolean(),
   lastLoginAt: dateTime.optional(),
+  avatarFileId: objectId.optional(),
 });
 
 export const membership = z.object({

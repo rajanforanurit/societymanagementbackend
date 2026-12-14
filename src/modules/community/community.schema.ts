@@ -66,5 +66,5 @@ export const postQuery = listQuery.extend({ status: z.enum(vals(ApprovalStatus))
 export const commentBody = z.object({ text: z.string().trim().min(1).max(1000), parentId: objectId.optional() });
 const commentShape = { postId: objectId, userId: objectId, userName: z.string().optional(), userAvatarFileId: objectId.optional(), text: z.string(), parentId: objectId.optional(), replyCount: z.number().int().optional() };
 export const commentItem = entity({ ...commentShape, replies: z.array(entity(commentShape)).optional() });
-export const directoryItem = z.object({ userId: objectId, name: z.string(), flatLabel: z.string().optional(), residentType: z.string() });
+export const directoryItem = z.object({ userId: objectId, name: z.string(), avatarFileId: objectId.optional(), flatLabel: z.string().optional(), residentType: z.string() });
 export const directoryQuery = listQuery;
