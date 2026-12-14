@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { UserType } from '../../common/constants/enums';
 import { ModuleRouter } from '../../common/openapi/router';
 import { created, ok, paged } from '../../common/responses/respond';
+import { ApiError } from '../../common/utils/apiError';
 import { ymd } from '../../common/utils/dates';
 import { idParam, listQuery } from '../../common/validators/common';
 import { deliveryService as dl } from '../delivery/delivery.service';
@@ -21,6 +22,9 @@ import * as vs from '../visitors/visitor.schema';
 import { visitorService as v } from '../visitors/visitor.service';
 import { Gate } from '../society/society.model';
 import { deliveryLookupItem, gateLookupQuery, lookupDelivery, lookupVisitor, visitorLookupItem } from './gate-lookup.service';
+
+/** Guards mark Daily Help attendance; only the society admin adds Daily Help or changes their flats. */
+const dailyHelpAdminOnly = () => ApiError.forbidden('Only the society admin can add or manage Daily Help', 'DAILY_HELP_ADMIN_ONLY');
 
 export const guardRouter = new ModuleRouter('/api/v1/guard', {
   tag: 'Guard',
@@ -125,6 +129,10 @@ guardRouter
   .add({ method: 'post', path: '/domestic-help/check-in', summary: 'Check in a domestic worker and notify assigned flats', body: dhs.guardHelpGateBody, response: dhs.guardHelpView, status: 200, errors: [403, 404, 409], feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.checkIn(ctx(req), req.valid.body.code), 'Checked in') })
   .add({ method: 'get', path: '/domestic-help/maids', summary: 'List Daily Help available for attendance', feature: 'domesticHelp', query: listQuery, response: dhs.staffMaidList, handler: async (req, res) => ok(res, await maidService.list(sid(req), req.valid.query, true)) })
   .add({ method: 'get', path: '/domestic-help/maid-properties', summary: 'List property labels for Daily Help assignments', feature: 'domesticHelp', response: z.array(dhs.maidPropertyItem), handler: async (req, res) => ok(res, await maidService.properties(sid(req))) })
+  // Daily Help is added and managed by the society admin only. These two guard routes stay
+  // registered with the same request validation (API contract and tests), but always answer 403.
+  .add({ method: 'post', path: '/domestic-help/maids', summary: 'Add a Daily Help to the society roster (society admin only; guards get 403)', feature: 'domesticHelp', body: dhs.staffMaidCreateBody, response: dhs.staffMaidItem, status: 201, errors: [400, 403], handler: async () => { throw dailyHelpAdminOnly(); } })
+  .add({ method: 'patch', path: '/domestic-help/maids/:id/properties', summary: 'Add or remove a Daily Help’s property assignments (society admin only; guards get 403)', feature: 'domesticHelp', params: idParam, body: dhs.guardMaidPropertiesBody, response: dhs.staffMaidItem, errors: [400, 403, 404], handler: async () => { throw dailyHelpAdminOnly(); } })
   .add({ method: 'put', path: '/domestic-help/maids/:id/attendance', summary: 'Mark a Daily Help present on a selected society date', description: 'The date cannot be in the future. Repeated marks return the first record for that date.', feature: 'domesticHelp', params: idParam, body: dhs.guardMaidAttendanceBody, response: dhs.guardMaidAttendanceItem, errors: [400, 404, 409], handler: async (req, res) => ok(res, await dh.markMaidAttendance(ctx(req), req.valid.params.id, req.valid.body.date), 'Attendance recorded') })
   .add({ method: 'post', path: '/domestic-help/check-out', summary: 'Check out a domestic worker', body: dhs.guardHelpGateBody, response: dhs.guardHelpView, status: 200, errors: [403, 404, 409], feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.checkOut(ctx(req), req.valid.body.code), 'Checked out') })
   .add({ method: 'get', path: '/domestic-help/expected', summary: 'Verified domestic workers for today\'s roster', response: z.array(z.object({ id: z.string(), name: z.string(), helpType: z.string(), flats: z.array(z.string().optional()) })), feature: 'domesticHelp', handler: async (req: Request, res: Response) => ok(res, await dh.expectedToday(sid(req))) })
