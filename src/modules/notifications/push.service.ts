@@ -191,13 +191,24 @@ interface SendOutcome {
   error?: string;
 }
 
-/** Builds the firebase-admin message (same shape the UPSC Cron backend sends, plus approval extras). */
-function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, string>): Message {
+const androidChannels: Record<string, string> = {
+  VISITOR: 'habito_visitor',
+  DELIVERY: 'habito_visitor',
+  PAYMENT: 'habito_payments',
+  CHAT: 'habito_chat',
+  EMERGENCY: 'habito_emergency',
+};
+
+/** Builds the platform payload without contacting the messaging service. */
+export function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, string>): Message {
   const silent = !!msg.silent;
   const approval = silent ? undefined : msg.approval;
   const dataOnly = silent || (!!msg.dataOnly && !approval);
   const ttlSeconds = msg.ttlSeconds ?? (msg.urgent ? 60 : undefined);
-  const channelId = approval ? GATE_APPROVAL_CHANNEL : msg.channelId ?? (msg.urgent ? 'habito_visitor' : 'habito_general');
+  const topic = (data.type || data.kind || '').toUpperCase();
+  const channelId = approval
+    ? GATE_APPROVAL_CHANNEL
+    : msg.channelId ?? androidChannels[topic] ?? (msg.urgent ? 'habito_visitor' : 'habito_general');
   // Title / body are also in data so the app's native code can redraw the notification.
   const payloadData: Record<string, string> = dataOnly || approval ? { ...data, title: msg.title, body: msg.body } : data;
 
@@ -218,10 +229,12 @@ function buildFcmMessage(token: string, msg: PushMessage, data: Record<string, s
         : {
             notification: {
               channelId,
+              color: channelId === 'habito_emergency' ? '#B42318' : '#00695C',
+              visibility: 'private' as const,
               sound: 'default',
               ...(approval?.tag ? { tag: approval.tag } : {}),
               ...(msg.urgent || approval
-                ? { priority: 'max' as const, visibility: 'public' as const, defaultVibrateTimings: true, defaultSound: true }
+                ? { priority: 'max' as const, defaultVibrateTimings: true, defaultSound: true }
                 : {}),
             },
           }),
