@@ -94,7 +94,7 @@ export const visitorService = {
     return doc;
   },
 
-  async verifyPass(a: { societyId: string; userId: string; gateId?: string }, input: { code?: string; qrToken?: string }) {
+  async previewPass(a: { societyId: string; userId: string; gateId?: string }, input: { code?: string; qrToken?: string }) {
     const policy = await policyOf(a.societyId);
     if (policy.allowPreApproved === false) throw ApiError.forbidden('Pre-approved entry is disabled by society policy', 'PREAPPROVAL_DISABLED');
     let inv: any;
@@ -120,12 +120,20 @@ export const visitorService = {
       if (inv.recurring.timeFrom && mins < minutesOf(inv.recurring.timeFrom)) throw ApiError.badRequest('Pass is not valid yet today', 'PASS_NOT_VALID_NOW');
       if (inv.recurring.timeTo && mins > minutesOf(inv.recurring.timeTo)) throw ApiError.badRequest('Pass has expired for today', 'PASS_NOT_VALID_NOW');
     }
+    if (inv.maxEntries > 0 && inv.usedEntries >= inv.maxEntries) throw ApiError.conflict('Pass has no remaining entries', 'PASS_EXHAUSTED');
+    return inv;
+  },
+
+  async verifyPass(a: { societyId: string; userId: string; gateId?: string }, input: { code?: string; qrToken?: string }, reviewed?: { invitationId:string; recordId:string }) {
+    const inv = await visitorService.previewPass(a, input);
+    const now = new Date();
+    if (reviewed && String(inv._id) !== reviewed.invitationId) throw ApiError.conflict('Pass changed', 'INVALID_PASS');
     const bump = await VisitorInvitation.updateOne({ _id: inv._id, societyId: a.societyId, status: 'ACTIVE', ...(inv.maxEntries > 0 ? { usedEntries: { $lt: inv.maxEntries } } : {}) }, { $inc: { usedEntries: 1 } });
     if (bump.modifiedCount !== 1) throw ApiError.conflict('Pass has no remaining entries', 'PASS_EXHAUSTED');
     if (inv.maxEntries > 0 && inv.usedEntries + 1 >= inv.maxEntries) await VisitorInvitation.updateOne({ _id: inv._id, societyId: a.societyId }, { $set: { status: 'EXHAUSTED' } });
     const isGatePass = inv.kind === 'GATE_PASS';
     const purpose = isGatePass ? ['Gate pass', inv.relation].filter(Boolean).join(' · ') : inv.purpose;
-    const doc: any = await Visitor.create({ societyId: a.societyId, gateId: a.gateId, flatId: inv.flatId, flatLabel: inv.flatLabel, visitorType: inv.visitorType, name: inv.visitorName, mobile: inv.visitorMobile, vehicleNumber: inv.vehicleNumber, purpose, status: VisitorStatus.APPROVED, approvalMode: ApprovalMode.PRE_APPROVED, invitationId: inv._id, decidedAt: now, createdBy: a.userId });
+    const doc: any = await Visitor.create({ ...(reviewed ? { _id: reviewed.recordId } : {}), societyId: a.societyId, gateId: a.gateId, flatId: inv.flatId, flatLabel: inv.flatLabel, visitorType: inv.visitorType, name: inv.visitorName, mobile: inv.visitorMobile, vehicleNumber: inv.vehicleNumber, purpose, status: VisitorStatus.APPROVED, approvalMode: ApprovalMode.PRE_APPROVED, invitationId: inv._id, decidedAt: now, createdBy: a.userId });
     await notifyFlat(a.societyId, String(inv.flatId), { type: NotificationType.VISITOR, title: isGatePass ? 'Gate pass used' : 'Pre-approved visitor arrived', body: `${inv.visitorName}${inv.relation ? ` (${inv.relation})` : ''} arrived with a valid ${isGatePass ? 'gate pass' : 'pass'}.`, data: { visitorId: String(doc._id) }, event: 'visitor:arrived' });
     return doc;
   },

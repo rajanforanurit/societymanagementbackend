@@ -1,3 +1,4 @@
+import { registerAssistant } from '../guard-assistant/assistant';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import { UserType } from '../../common/constants/enums';
@@ -148,3 +149,5 @@ guardRouter
   } })
   .add({ method: 'post', path: '/lost-found', summary: 'Report a lost or found item', body: es.lostFoundBody, response: es.lostFoundItem, status: 201, handler: async (req: Request, res: Response) => created(res, await lostFoundService.create(sid(req), req.auth.userId, { ...req.valid.body, reportedBy: req.auth.userId }), 'Item recorded') })
   .add({ method: 'get', path: '/emergency-contacts', summary: 'Society emergency contacts and instructions', query: es.contactQuery, response: es.contactItem, paginated: true, handler: async (req: Request, res: Response) => paged(res, await contactService.list(sid(req), req.valid.query, { scope: 'SOCIETY', visibleToGuards: { $ne: false } })) });
+
+registerAssistant(guardRouter);

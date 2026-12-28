@@ -200,8 +200,9 @@ export const domesticService = {
     const open = entries.some((entry) => entry.checkInAt && !entry.checkOutAt && clock.dateOf(entry.checkInAt) === date);
     return { ...guardView(help, open), _doc: help };
   },
-  async checkIn(a: GateActor, code: string) {
+  async checkIn(a: GateActor, code: string, expectedHelpId?: string) {
     const help = await guardHelper(a.societyId, code);
+    if (expectedHelpId && String(help._id) !== expectedHelpId) throw ApiError.conflict('Worker changed', 'HELP_CHANGED');
     const helpId = String(help._id);
     const clock = await societyAttendanceClock(a.societyId);
     const now = new Date();
@@ -240,8 +241,9 @@ export const domesticService = {
     if (!first) throw ApiError.conflict('Attendance changed, please try again', 'ATTENDANCE_CHANGED');
     return { helpId, name: help.name, date, firstCheckInAt: first.toISOString(), alreadyMarked };
   },
-  async checkOut(a: { societyId: string; userId: string }, code: string) {
+  async checkOut(a: { societyId: string; userId: string }, code: string, expectedHelpId?: string) {
     const help = await guardHelper(a.societyId, code);
+    if (expectedHelpId && String(help._id) !== expectedHelpId) throw ApiError.conflict('Worker changed', 'HELP_CHANGED');
     const helpId = String(help._id);
     const clock = await societyAttendanceClock(a.societyId);
     const now = new Date();
