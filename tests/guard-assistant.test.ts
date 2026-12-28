@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cancel, extract, numberWords, yes } from '../src/modules/guard-assistant/language';
+import { cancel, extract, flatAnswer, numberWords, yes } from '../src/modules/guard-assistant/language';
 import { merge, payload, Draft } from '../src/modules/guard-assistant/draft';
 import { transcribe, speech } from '../src/modules/guard-assistant/providers';
 
@@ -126,4 +126,23 @@ test('spoken verification is exact, preserves zero and keeps corrections out', (
   assert.equal(verificationIntent('visitor pass 123456'), 'pass');
   assert.equal(direction('चेक आउट करो'), 'out');
   assert.equal(direction('check in'), 'in');
+});
+
+test('spoken room answers handle Hindi hundreds without changing phone or pass parsing', async () => {
+  for (const text of [
+    'ek soo pach room number',
+    'एक सौ पाँच रूम नंबर।',
+    'room number १०५',
+    'एक सौ पांच',
+    'one hundred and five',
+    '1 सौ 5',
+    '105',
+  ]) {
+    assert.deepEqual(await extract('delivery', text, 'flat'), { flat: '105' });
+  }
+  assert.equal(flatAnswer('तीन सौ दो'), '302');
+  assert.equal(flatAnswer('room 0105'), '0105');
+  for (const text of ['A-105', '105 nahi 106', '105 or 305', '1-105', 'tower A 105'])
+    assert.equal(flatAnswer(text), '');
+  assert.equal(numberWords('ek soo pach'), '');
 });

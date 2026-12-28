@@ -104,6 +104,27 @@ export function numberWords(text: string) {
   }
   return count === 1 ? result : '';
 }
+// Parse only a complete room answer. Never apply hundreds arithmetic to phones or pass codes.
+export function flatAnswer(text: string) {
+  if (/[-/]/.test(text)) return '';
+  const parts = text
+    .toLowerCase()
+    .replace(/[०-९]/g, (c) => String(c.charCodeAt(0) - 2406))
+    .split(/[\s,।.!?]+/u)
+    .filter((word) => word && !/^(room|flat|number|no|रूम|कमरा|फ्लैट|फ़्लैट|नंबर|नम्बर|hai|है)$/u.test(word))
+    .map((word) => (/^(pach|paach|पाच)$/u.test(word) ? 'five' : word));
+  const hundred = parts.findIndex((word) => /^(sau|sao|soo|sou|सौ|सो|hundred)$/u.test(word));
+  if (hundred === 1) {
+    const hundreds = numberWords(parts[0]);
+    const rest = parts.slice(2);
+    if (rest[0] === 'and') rest.shift();
+    const units = rest.length ? numberWords(rest.join(' ')) : '0';
+    if (/^[1-9]$/.test(hundreds) && /^\d{1,2}$/.test(units)) return hundreds + units.padStart(2, '0');
+    return '';
+  }
+  const digits = numberWords(parts.join(' '));
+  return /^\d+$/.test(digits) ? digits : '';
+}
 export const clean = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\d]/gu, '');
 // Match the complete utterance. A "yes" followed by a correction is never consent.
 export function yes(text: string) {
@@ -158,7 +179,10 @@ export async function extract(action: keyof typeof definitions, text: string, qu
     return { company: text.replace(/[.!।]$/, '') };
   const direct = numberWords(text.replace(/[।!?]+$/, ''));
   if (question === 'mobile' && direct) return { mobile: direct };
-  if (question === 'flat' && direct) return { flat: direct };
+  if (question === 'flat') {
+    const flat = flatAnswer(text);
+    if (flat) return { flat };
+  }
   if (question === 'tower' && towerAnswer(text)) return { tower: towerAnswer(text) };
   if (
     question === 'name' &&
@@ -190,6 +214,11 @@ export async function extract(action: keyof typeof definitions, text: string, qu
     if (!Object.hasOwn(definition, field) || !text.toLowerCase().includes(evidence.toLowerCase())) continue;
     if (field === 'mobile') {
       data.mobile = numberWords(evidence) || numberWords(evidence.replace(/^[^\d०-९]+/u, '')) || '';
+      continue;
+    }
+    const spokenFlat = field === 'flat' && flatAnswer(evidence);
+    if (spokenFlat) {
+      data.flat = spokenFlat;
       continue;
     }
     if (field === 'flat' && /\d/.test(evidence) && !evidence.match(/\d+/g)?.includes(value.replace(/\D/g, '')))

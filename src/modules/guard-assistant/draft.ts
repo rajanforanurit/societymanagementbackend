@@ -8,7 +8,7 @@ import { DomesticHelp, guardMaidFilter } from '../domestic-help/domestic.model';
 import { societyAttendanceClock } from '../domestic-help/domestic.service';
 import { guardDeliveryBody } from '../delivery/delivery.schema';
 import { guardRegisterBody } from '../visitors/visitor.schema';
-import { Action, Data, clean } from './language';
+import { Action, Data, clean, flatAnswer } from './language';
 
 export interface Draft {
   action: Action;
@@ -168,11 +168,19 @@ export async function validateDraft(s: Draft, societyId: string, userId: string)
     const matches = towers.filter((tower) => towerKey(tower.name) === key);
     if (matches.length === 1) s.checkedProperty = { tower: d.tower };
   };
+  if (d.flat) d.flat = flatAnswer(d.flat) || d.flat;
   if (!d.flat || !clean(d.flat) || d.flat.length > 30) {
     await checkTowerAlone();
     return ask(s, 'flat', 'Which flat?', 'कौन सा फ़्लैट है?');
   }
-  const flats = await Flat.find({ societyId, $or: [{ unitNumber: d.flat }, { label: d.flat }] })
+  // Custom layouts can store A-105 in both label and unitNumber. Include every
+  // tower's exact numeric suffix so mixed layouts still require disambiguation.
+  const unit = d.flat;
+  const suffix = /^\d+$/.test(unit) ? new RegExp('^.+-' + unit + '$') : null;
+  const flats = await Flat.find({
+    societyId,
+    $or: [{ unitNumber: d.flat }, { label: d.flat }, ...(suffix ? [{ label: suffix }] : [])],
+  })
     .collation({ locale: 'en', strength: 2 })
     .select('label towerId unitNumber')
     .lean();
@@ -184,12 +192,14 @@ export async function validateDraft(s: Draft, societyId: string, userId: string)
     id: String(f._id),
     label: String(f.label),
     tower: names.get(String(f.towerId)) || '',
-    code: String(f.label).endsWith('-' + f.unitNumber)
-      ? String(f.label).slice(0, -String(f.unitNumber).length - 1)
-      : '',
+    code: suffix?.test(String(f.label))
+      ? String(f.label).slice(0, -unit.length - 1)
+      : String(f.label).endsWith('-' + f.unitNumber)
+        ? String(f.label).slice(0, -String(f.unitNumber).length - 1)
+        : '',
   }));
   const matches = options.filter(
-    (o) => !d.tower || (!!towerKey(d.tower) && [o.tower, o.code].some((k) => towerKey(k) === towerKey(d.tower!))),
+    (o) => !d.tower || (!!towerKey(d.tower) && towerKey(o.tower || o.code) === towerKey(d.tower!)),
   );
   if (!options.length) {
     await checkTowerAlone();
